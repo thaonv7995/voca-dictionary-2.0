@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Voca Dictionary",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Thêm từ vào Voca, tô màu theo cấp độ và đọc nghĩa tiếng Việt ngay trên trang.",
   "minimum_chrome_version": "116",
   "permissions": ["activeTab", "contextMenus", "scripting", "sidePanel", "storage"],
-  "host_permissions": ["https://voca.thaonv.online/*"],
+  "host_permissions": ["https://voca.thaonv.art/*"],
   "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_title": "Mở Voca", "default_icon": "icon.png" },

@@ -35,7 +35,10 @@ async function readSession(): Promise<Session | undefined> {
 async function currentOrigin(): Promise<string> {
   const value: unknown = (await chrome.storage.local.get(SERVER_KEY))[SERVER_KEY];
   if (typeof value === "string") {
-    try { return normalizeServerOrigin(value); } catch { /* old setting */ }
+    try {
+      const origin = normalizeServerOrigin(value);
+      if (origin !== "https://voca.thaonv.online") return origin;
+    } catch { /* old setting */ }
   }
   return DEFAULT_ORIGIN;
 }

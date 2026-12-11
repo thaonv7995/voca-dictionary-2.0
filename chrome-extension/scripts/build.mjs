@@ -4,9 +4,9 @@ import { build as buildPanel } from "vite";
 
 const local = process.argv.includes("--local");
 const outDir = local ? "dev-dist" : "dist";
-const origin = local ? "http://localhost:22052" : "https://voca.thaonv.online";
-const define = { __VOCA_ORIGIN__: JSON.stringify(origin) };
 const manifest = JSON.parse(await readFile("manifest.json", "utf8"));
+const origin = local ? "http://localhost:22052" : new URL(manifest.host_permissions[0]).origin;
+const define = { __VOCA_ORIGIN__: JSON.stringify(origin) };
 if (local) {
   manifest.name += " (Local)";
   manifest.host_permissions = ["http://localhost/*"];
