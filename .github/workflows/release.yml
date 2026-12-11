@@ -1,7 +1,6 @@
 name: Release
 
-# Build a single fat jar (backend + embedded SPA + bundled seed) and publish it as a
-# GitHub Release asset. Triggers on a version tag push, or manually via the Actions tab.
+# Publish the backend JAR, installers and Chrome extension ZIP on a release tag.
 on:
   push:
     tags:
@@ -27,13 +26,26 @@ jobs:
         with:
           node-version: '20'
           cache: 'npm'
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            chrome-extension/package-lock.json
 
       - name: Build web (embedded SPA)
         working-directory: web
         run: |
           npm ci
           npm run build
+
+      - name: Test and build Chrome extension
+        working-directory: chrome-extension
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Package Chrome extension
+        working-directory: chrome-extension/dist
+        run: zip -q -r ../../voca-chrome.zip .
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -42,11 +54,11 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
-      - name: Build fat jar (embeds web + seed cards)
+      - name: Test and build backend JAR
         working-directory: backend
         run: |
           chmod +x gradlew
-          ./gradlew bootJar -x test --no-daemon
+          ./gradlew test bootJar --no-daemon
 
       - name: Collect artifact
         run: |
@@ -56,18 +68,16 @@ jobs:
           cp "$JAR" voca.jar
           ls -la voca.jar
 
-      - name: Resolve tag
-        id: tag
-        run: echo "tag=${{ github.event.inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
         run: |
-          gh release create "${{ steps.tag.outputs.tag }}" \
-            voca.jar scripts/install.sh scripts/install.ps1 \
-            --title "Voca ${{ steps.tag.outputs.tag }}" \
+          gh release create "$RELEASE_TAG" \
+            voca.jar voca-chrome.zip scripts/install.sh scripts/install.ps1 \
+            --title "Voca $RELEASE_TAG" \
             --generate-notes \
-            --target "${{ github.sha }}" \
-          || gh release upload "${{ steps.tag.outputs.tag }}" \
-            voca.jar scripts/install.sh scripts/install.ps1 --clobber
+            --target "$RELEASE_SHA" \
+          || gh release upload "$RELEASE_TAG" \
+            voca.jar voca-chrome.zip scripts/install.sh scripts/install.ps1 --clobber

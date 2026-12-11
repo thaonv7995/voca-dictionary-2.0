@@ -1724,10 +1724,15 @@ export function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const q = params.get("q");
-    if (q && cards.length > 0) {
+    const targetLanguage = params.get("lang");
+    const requestedCards = targetLanguage === "en" || targetLanguage === "zh-CN"
+      ? manifestCards.filter((card) => card.language === targetLanguage)
+      : cards;
+    if (q && requestedCards.length > 0) {
       const cleanQ = q.trim();
+      if (targetLanguage === "en" || targetLanguage === "zh-CN") setActiveLanguage(targetLanguage);
       setFilters((prev) => ({ ...prev, query: cleanQ }));
-      const matched = cards.find(
+      const matched = requestedCards.find(
         (c) => c.word.toLowerCase() === cleanQ.toLowerCase() || (c.slug && c.slug.toLowerCase() === cleanQ.toLowerCase())
       );
       if (matched) {
@@ -1741,7 +1746,7 @@ export function App() {
         console.error("Failed to clean search URL:", e);
       }
     }
-  }, [cards]);
+  }, [cards, manifestCards, setActiveLanguage]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

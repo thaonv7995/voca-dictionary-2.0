@@ -93,13 +93,13 @@ cat << 'EOF' > "${WIDGET_CONTENTS}/Info.plist"
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.4.0</string>
+	<string>2.5.0</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>MacOSX</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSExtension</key>
@@ -127,8 +127,8 @@ sed \
   -e 's/$(EXECUTABLE_NAME)/Voca/g' \
   -e 's/$(PRODUCT_BUNDLE_IDENTIFIER)/site.thaonv.voca.macos/g' \
   -e 's/$(PRODUCT_NAME)/Voca/g' \
-  -e 's/$(MARKETING_VERSION)/2.4.0/g' \
-  -e 's/$(CURRENT_PROJECT_VERSION)/5/g' \
+  -e 's/$(MARKETING_VERSION)/2.5.0/g' \
+  -e 's/$(CURRENT_PROJECT_VERSION)/6/g' \
   "${ROOT_DIR}/VocaMac/SupportingFiles/Info.plist" > "${CONTENTS_DIR}/Info.plist"
 
 printf "APPL????" > "${CONTENTS_DIR}/PkgInfo"

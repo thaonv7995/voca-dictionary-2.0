@@ -36,6 +36,7 @@
 - **Quản trị người dùng** — admin liệt kê / đổi quyền / xóa (có ràng buộc an toàn).
 - **Bảo mật** — khóa LLM/TTS lưu server-side theo từng user, không lộ ra trình duyệt.
 - **PWA** — cài như ứng dụng, hoạt động offline cơ bản, tự cập nhật.
+- **Chrome extension** — lưu từ hoặc cụm từ English/中文, phân tích bài đang đọc bằng AI, tô màu theo kho từ và hiện nghĩa Việt theo ngữ cảnh. [Hướng dẫn cài đặt](chrome-extension/README.md).
 
 ## Cài đặt nhanh
 
@@ -85,10 +86,10 @@ cd ../web && npm install && npm run dev
 ```bash
 cd web && npm run build                    # → web/dist
 cd ../backend && ./gradlew bootJar         # nhúng web/dist vào jar
-java -jar build/libs/voca-backend-2.1.3.jar
+java -jar build/libs/voca-backend-2.5.0.jar
 ```
 
-Release được **GitHub Actions** build tự động khi push tag `v*.*.*` (`.github/workflows/release.yml`).
+GitHub Actions đóng gói JAR, installer và `voca-chrome.zip` khi push tag `v*.*.*` (`.github/workflows/release.yml`).
 
 ## Kiến trúc
 
@@ -96,6 +97,7 @@ Release được **GitHub Actions** build tự động khi push tag `v*.*.*` (`.
 voca-dictionary/
 ├── backend/   Spring Boot 3.4 (Java 21) — API + nhúng SPA, một binary/một port
 ├── web/       React 19 + Vite 6 + TypeScript (PWA) — UI kế thừa từ v1
+├── chrome-extension/  Chrome Manifest V3 — thêm từ và đọc trên trang
 └── ios/       SwiftUI native
 ```
 

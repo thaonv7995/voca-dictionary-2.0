@@ -20,12 +20,12 @@ public class CardCreateController {
         this.generation = generation;
     }
 
-    public record CreateRequest(String word, String language) {
+    public record CreateRequest(String word, String language, boolean preserveWord) {
     }
 
     @PostMapping("/api/cards/create")
     public CardDto createForApp(@RequestBody CreateRequest req, @AuthenticationPrincipal UserPrincipal principal) {
-        return generation.createFromWord(principal.id(), req.word(), req.language());
+        return generation.createFromWord(principal.id(), req.word(), req.language(), req.preserveWord());
     }
 
     @PostMapping("/v1/cards/create")

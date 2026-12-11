@@ -1,0 +1,64 @@
+ruby[data-voca-note] {
+  display: ruby !important;
+  ruby-position: under !important;
+  ruby-align: center !important;
+  font: inherit !important;
+  color: inherit !important;
+}
+
+ruby[data-voca-note] > mark[data-voca-level] {
+  display: inline !important;
+  font: inherit !important;
+  color: inherit !important;
+  border-radius: 0.18em !important;
+  padding: 0 0.06em !important;
+  background: rgb(148 163 184 / 33%) !important;
+  box-shadow: inset 0 -0.1em #64748b !important;
+}
+
+ruby[data-voca-note] > mark[data-voca-level="learning"] {
+  background: rgb(245 158 11 / 30%) !important;
+  box-shadow: inset 0 -0.1em #d97706 !important;
+}
+
+ruby[data-voca-note] > mark[data-voca-level="known"] {
+  background: rgb(59 130 246 / 28%) !important;
+  box-shadow: inset 0 -0.1em #3b82f6 !important;
+}
+
+ruby[data-voca-note] > mark[data-voca-level="mastered"] {
+  background: rgb(16 185 129 / 28%) !important;
+  box-shadow: inset 0 -0.1em #059669 !important;
+}
+
+ruby[data-voca-note] > mark[data-voca-level="unsaved"] {
+  background: rgb(139 92 246 / 25%) !important;
+  box-shadow: inset 0 -0.1em #7c3aed !important;
+}
+
+ruby[data-voca-note] > rt {
+  display: ruby-text !important;
+  font: inherit !important;
+  font-size: 0.68em !important;
+  line-height: 1.15 !important;
+  color: inherit !important;
+  user-select: none !important;
+  white-space: normal !important;
+}
+
+ruby[data-voca-note][data-voca-hide-meaning] {
+  display: contents !important;
+}
+
+ruby[data-voca-note][data-voca-hide-meaning] > rt {
+  display: none !important;
+}
+
+div[data-voca-quick-add], div[data-voca-tooltip] {
+  all: initial !important;
+  position: fixed !important;
+  z-index: 2147483647 !important;
+  display: block !important;
+  width: max-content !important;
+  height: auto !important;
+}

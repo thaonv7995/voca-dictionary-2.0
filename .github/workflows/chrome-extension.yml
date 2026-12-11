@@ -1,0 +1,38 @@
+name: Chrome extension
+
+on:
+  push:
+    paths:
+      - 'chrome-extension/**'
+      - '.github/workflows/chrome-extension.yml'
+  pull_request:
+    paths:
+      - 'chrome-extension/**'
+      - '.github/workflows/chrome-extension.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: chrome-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: chrome-extension/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: zip -q -r ../voca-chrome.zip .
+        working-directory: chrome-extension/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voca-chrome
+          path: chrome-extension/voca-chrome.zip

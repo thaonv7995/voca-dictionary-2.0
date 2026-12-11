@@ -39,6 +39,10 @@ public class CardGenerationService {
     }
 
     public CardDto createFromWord(Long userId, String word, String requestedLanguage) {
+        return createFromWord(userId, word, requestedLanguage, false);
+    }
+
+    public CardDto createFromWord(Long userId, String word, String requestedLanguage, boolean preserveWord) {
         if (word == null || word.isBlank()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "MISSING_WORD", "word is required.");
         }
@@ -64,10 +68,11 @@ public class CardGenerationService {
 
         String text = llm.complete(cfg, messages);
         JsonNode entry = firstEntry(extractJson(text));
-        return cardService.create(toInput(w, language, entry), userId);
+        String cardWord = !preserveWord && entry.hasNonNull("word") ? entry.get("word").asText() : w;
+        return cardService.create(toInput(cardWord, w, language, entry), userId);
     }
 
-    private CardService.CardInput toInput(String word, String language, JsonNode e) {
+    private CardService.CardInput toInput(String cardWord, String requestedWord, String language, JsonNode e) {
         String pos = text(e, "partOfSpeech");
         String topic = text(e, "topic");
         List<String> tags = new ArrayList<>();
@@ -76,7 +81,7 @@ public class CardGenerationService {
         tags.add("custom");
 
         return new CardService.CardInput(
-                e.hasNonNull("word") ? e.get("word").asText() : word,
+                cardWord,
                 null,
                 language,
                 text(e, "pronunciation"),
@@ -91,7 +96,7 @@ public class CardGenerationService {
                 pos,
                 topic,
                 tags,
-                word,
+                requestedWord,
                 text(e, "practicePrompt"),
                 text(e, "answer"),
                 "new",
