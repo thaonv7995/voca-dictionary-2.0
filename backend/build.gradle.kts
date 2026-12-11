@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "site.thaonv.voca"
-version = "2.5.0"
+version = "2.6.0"
 
 java {
     toolchain {
@@ -22,6 +22,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("org.jsoup:jsoup:1.24.1")
 
     // Security + JWT end-user auth
     implementation("org.springframework.boot:spring-boot-starter-security")

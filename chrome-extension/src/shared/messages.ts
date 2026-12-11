@@ -1,5 +1,5 @@
-import type { ReadingCard, RecentCard, User } from "./model";
-import type { AnalyzedBlock } from "./page-analysis";
+import type { Language, Level, ReadingCard, RecentCard, User } from "./model";
+import type { AnalyzedSegment } from "./page-analysis";
 
 export const SESSION_KEY = "voca.session";
 export const SERVER_KEY = "voca.serverOrigin";
@@ -7,6 +7,10 @@ export const RECENT_KEY = "voca.recent";
 export const PANEL_PATH = "sidepanel.html";
 export const ADD_MENU = "voca-add-selection";
 export const READING_MENU = "voca-read-page";
+export const AI_READING_MENU = "voca-analyze-page";
+export const AI_READING_TITLE = "Phân tích trang bằng AI với Voca";
+export const LOCAL_READING_TITLE = "Tô màu từ Voca trên trang này";
+export type ReadingMode = "scan" | "ai";
 
 export interface SessionView {
   id: string;
@@ -34,6 +38,8 @@ export interface ReadingIntent {
   id: string;
   tabId: number;
   createdAt: number;
+  mode: ReadingMode;
+  pageUrl?: string;
 }
 
 export type BackgroundRequest =
@@ -53,18 +59,26 @@ export interface SelectionCapture {
   meaningVi?: string;
 }
 
+export type ReadingCardAction = { sessionId: string } & (
+  | { kind: "card:open"; slug: string; language: Language }
+  | { kind: "card:level"; slug: string; level: Level }
+  | { kind: "card:save-mastered"; word: string; meaningVi: string; language: Language }
+);
+
 export type ReadingRequest =
   | { kind: "reading:status" }
-  | { kind: "reading:snapshot" }
-  | { kind: "reading:ai-apply"; sessionId: string; snapshotId: string; blocks: AnalyzedBlock[]; cards: ReadingCard[] }
+  | { kind: "reading:snapshot"; expectedUrl?: string }
+  | { kind: "reading:ai-apply"; sessionId: string; snapshotId: string; blocks: AnalyzedSegment[]; cards: ReadingCard[] }
   | { kind: "reading:enable"; sessionId: string; cards: ReadingCard[] }
   | { kind: "reading:upsert"; sessionId: string; card: ReadingCard }
+  | { kind: "reading:highlights"; visible: boolean }
   | { kind: "reading:meanings"; visible: boolean }
   | { kind: "reading:quick-add"; visible: boolean }
   | { kind: "reading:disable"; sessionId?: string };
 
 export interface ReadingStatus {
   enabled: boolean;
+  highlights: boolean;
   meanings: boolean;
   quickAdd: boolean;
   matches: number;
@@ -78,3 +92,8 @@ export type Reply<T> =
 
 export const captureKey = (windowId: number) => "voca.capture." + windowId;
 export const readingIntentKey = (windowId: number) => "voca.reading." + windowId;
+
+export async function sendToReadingTabs(message: ReadingRequest): Promise<void> {
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(tabs.flatMap(({ id }) => id === undefined ? [] : [chrome.tabs.sendMessage(id, message)]));
+}

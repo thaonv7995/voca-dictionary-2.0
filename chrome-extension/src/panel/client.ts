@@ -1,7 +1,9 @@
-import type { Access, BackgroundRequest, Connection, ReadingRequest, ReadingStatus, Reply } from "../shared/messages";
-import type { Card, ReadingCard } from "../shared/model";
-import { pageBatches, type AnalyzedBlock, type PageSnapshot } from "../shared/page-analysis";
-import { ApiError, serverRequest } from "../shared/server";
+import { sendToReadingTabs, type Access, type BackgroundRequest, type Connection, type ReadingMode,
+  type ReadingRequest, type ReadingStatus, type Reply } from "../shared/messages";
+import { toReadingCard, type Card } from "../shared/model";
+import type { AnalyzedSegment, PageSnapshot } from "../shared/page-analysis";
+import { ApiError, authenticatedRequest, serverResponse, withAccess } from "../shared/server";
+import { readingAccessProblem } from "../shared/reading-access";
 
 export async function background<T>(message: BackgroundRequest): Promise<T> {
   let reply: Reply<T>;
@@ -16,15 +18,9 @@ export async function background<T>(message: BackgroundRequest): Promise<T> {
 }
 
 export async function appRequest<T>(sessionId: string, path: string, options: RequestInit = {}): Promise<T> {
-  const access = await background<Access>({ kind: "token", sessionId });
-  let result: T;
-  try {
-    result = await serverRequest<T>(access.origin, path, options, access.token);
-  } catch (error) {
-    if (!(error instanceof ApiError) || error.status !== 401) throw error;
-    const refreshed = await background<Access>({ kind: "token", sessionId, rejectedToken: access.token });
-    result = await serverRequest<T>(refreshed.origin, path, options, refreshed.token);
-  }
+  const result = await authenticatedRequest<T>(
+    (rejectedToken) => background<Access>({ kind: "token", sessionId, rejectedToken }), path, options,
+  );
   await ensureSession(sessionId);
   return result;
 }
@@ -43,30 +39,24 @@ export async function loadCards(sessionId: string): Promise<Card[]> {
   return cards;
 }
 
-function toReadingCard({ word, language, level, meaningVi }: Card): ReadingCard {
-  return { word, language, level, meaningVi };
-}
-
-export async function updateReadingTabs(card: Card, sessionId: string): Promise<void> {
-  const message: ReadingRequest = { kind: "reading:upsert", sessionId, card: toReadingCard(card) };
-  const tabs = await chrome.tabs.query({});
-  await Promise.allSettled(tabs.flatMap(({ id }) => id === undefined ? [] : [sendReading(id, message)]));
+export function updateReadingTabs(card: Card, sessionId: string): Promise<void> {
+  return sendToReadingTabs({ kind: "reading:upsert", sessionId, card: toReadingCard(card) });
 }
 
 export function sendReading<T = ReadingStatus>(tabId: number, message: ReadingRequest): Promise<T> {
   return chrome.tabs.sendMessage(tabId, message);
 }
 
-async function connectReading(tabId: number): Promise<void> {
+async function connectReading(tabId: number, mode: ReadingMode): Promise<void> {
+  if (await sendReading(tabId, { kind: "reading:status" }).catch(() => null)) return;
   try {
     // Inject into the top frame of the explicitly selected tab.
     const target = { tabId };
-    await chrome.scripting.executeScript({ target, files: ["reading.js"] });
-    await chrome.scripting.removeCSS({ target, files: ["reading.css"] });
     await chrome.scripting.insertCSS({ target, files: ["reading.css"] });
-  } catch {
-    throw new ApiError(0, "NO_TAB_ACCESS",
-      "Hãy bấm chuột phải trên trang web và chọn “Tô màu từ Voca trên trang này”.");
+    await chrome.scripting.executeScript({ target, files: ["reading.js"] });
+  } catch (error) {
+    const problem = readingAccessProblem(error, mode);
+    throw new ApiError(0, problem.code, problem.message);
   }
 }
 
@@ -84,45 +74,89 @@ async function applyReading(tabId: number, sessionId: string, message: ReadingRe
 }
 
 export async function enableReading(tabId: number, cards: Card[], sessionId: string): Promise<ReadingStatus> {
-  await connectReading(tabId);
+  await connectReading(tabId, "scan");
   return applyReading(tabId, sessionId, { kind: "reading:enable", sessionId, cards: cards.map(toReadingCard) });
+}
+
+async function readPageResults(
+  response: Response, progress: (done: number, total: number) => void,
+): Promise<AnalyzedSegment[]> {
+  const interrupted = () => new ApiError(502, "READING_INTERRUPTED", "Phân tích trang bị gián đoạn. Hãy thử lại.");
+  if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw interrupted();
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const blocks: AnalyzedSegment[] = [];
+  let pending = "";
+  let event = "";
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) throw interrupted();
+      pending += part.value;
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const raw of lines) {
+        const line = raw.trimEnd();
+        if (line.startsWith("event:")) event = line.slice(6).trimStart();
+        if (!line.startsWith("data:")) continue;
+        const data = JSON.parse(line.slice(5));
+        if (event === "done") return blocks;
+        if (event === "failure") throw new ApiError(502, data.code, data.message);
+        if (event === "batch") blocks.push(...data.blocks);
+        if (event === "progress" || event === "batch") progress(data.done, data.total);
+        event = "";
+      }
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw interrupted();
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
 }
 
 export async function analyzeReading(
   tabId: number, sessionId: string, signal: AbortSignal, progress: (done: number, total: number) => void,
+  expectedUrl?: string,
 ): Promise<ReadingStatus> {
-  await connectReading(tabId);
-  const snapshot = await sendReading<PageSnapshot>(tabId, { kind: "reading:snapshot" });
+  await connectReading(tabId, "ai");
+  const snapshot = await sendReading<PageSnapshot>(tabId, { kind: "reading:snapshot", expectedUrl });
   if ("error" in snapshot) {
+    if (snapshot.error === "page-changed") {
+      throw new ApiError(409, "PAGE_CHANGED", "Tab đã chuyển trang. Hãy bấm “Phân tích trang bằng AI” lại trên bài đang đọc.");
+    }
+    if (snapshot.error === "html-too-large") {
+      throw new ApiError(413, "READING_HTML_TOO_LARGE", "HTML của trang vượt quá 8 MiB.");
+    }
     throw new ApiError(400, "READING_TEXT", snapshot.error === "empty"
       ? "Không tìm thấy nội dung chữ để phân tích."
       : "Trang vượt quá 100.000 ký tự. Hãy mở một bài hoặc một phần ngắn hơn.");
   }
-  const batches = pageBatches(snapshot.blocks);
-  const analyzed: AnalyzedBlock[] = [];
-  progress(0, batches.length);
-
-  for (const [index, blocks] of batches.entries()) {
-    signal.throwIfAborted();
-    try {
-      const result = await appRequest<{ blocks: AnalyzedBlock[] }>(sessionId, "/api/reading/analyze", {
-        method: "POST",
-        body: JSON.stringify({ blocks }),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(75_000)]),
-      });
-      analyzed.push(...result.blocks);
-    } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.status === 404) {
-          throw new ApiError(404, "ANALYSIS_UNAVAILABLE", "Cần cập nhật backend Voca để dùng phân tích trang bằng AI.");
-        }
-        if (error.code === "LLM_NOT_CONFIGURED") {
-          throw new ApiError(503, "READING_AI_NOT_CONFIGURED", "Hãy cấu hình AI trong Voca để phân tích trang.");
-        }
-      }
-      throw error;
+  signal.throwIfAborted();
+  const options: RequestInit = {
+    method: "POST",
+    headers: { Accept: "text/event-stream, application/json" },
+    body: JSON.stringify({ snapshotId: snapshot.id, html: snapshot.html }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15 * 60_000 + 10_000)]),
+  };
+  let analyzed: AnalyzedSegment[];
+  try {
+    const response = await withAccess(
+      (rejectedToken) => background<Access>({ kind: "token", sessionId, rejectedToken }),
+      ({ origin, token }) => serverResponse(origin, "/api/reading/analyze-page", options, token),
+    );
+    analyzed = await readPageResults(response, progress);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      throw new ApiError(404, "ANALYSIS_UNAVAILABLE", "Cần cập nhật backend Voca để phân tích HTML toàn trang.");
     }
-    progress(index + 1, batches.length);
+    if (error instanceof ApiError && error.code === "LLM_NOT_CONFIGURED") {
+      throw new ApiError(503, "READING_AI_NOT_CONFIGURED", "Hãy cấu hình AI trong Voca để phân tích trang.");
+    }
+    if (error instanceof ApiError && error.status === 413) {
+      const message = error.code === "SERVER_ERROR" ? "Máy chủ không nhận được HTML vì trang vượt giới hạn kích thước." : error.message;
+      throw new ApiError(413, error.code, message);
+    }
+    throw error;
   }
   signal.throwIfAborted();
   const cards = await loadCards(sessionId);

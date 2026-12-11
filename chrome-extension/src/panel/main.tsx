@@ -26,9 +26,10 @@ type Draft = {
 };
 type Notice = { tone: "success" | "info" | "error"; text: string; card?: RecentCard };
 type Recent = { sessionId: string; cards: RecentCard[] };
-const idleReading: ReadingStatus = { enabled: false, meanings: true, quickAdd: true, matches: 0, scanning: false, ai: false };
+const idleReading: ReadingStatus = { enabled: false, highlights: true, meanings: true, quickAdd: true, matches: 0, scanning: false, ai: false };
 const intentLifetime = 15 * 60_000;
-type ReadingChange = "scan" | "ai" | Extract<ReadingRequest, { kind: "reading:disable" | "reading:meanings" | "reading:quick-add" }>;
+type ReadingChange = "scan" | "ai" | Extract<ReadingRequest,
+  { kind: "reading:disable" | "reading:highlights" | "reading:meanings" | "reading:quick-add" }>;
 
 function blankDraft(language: Language = "en"): Draft {
   return { id: crypto.randomUUID(), word: "", language, meaning: "", mode: "ai" };
@@ -165,7 +166,7 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
     };
   }, [busyTab, tabId, tab?.status, tab?.url]);
 
-  const changeReading = useCallback(async (target: number, change: ReadingChange) => {
+  const changeReading = useCallback(async (target: number, change: ReadingChange, expectedUrl?: string) => {
     if (busy.current) return;
     busy.current = true;
     setBusyTab(target);
@@ -180,7 +181,7 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
         controller = new AbortController();
         analysis.current = controller;
         setProgress({ done: 0, total: 0 });
-        next = await analyzeReading(target, session.id, controller.signal, (done, total) => setProgress({ done, total }));
+        next = await analyzeReading(target, session.id, controller.signal, (done, total) => setProgress({ done, total }), expectedUrl);
       } else {
         next = await sendReading(target, change);
       }
@@ -200,7 +201,12 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
     if (Date.now() - intent.createdAt <= intentLifetime && tabId !== intent.tabId) return;
     handledIntent.current = intent.id;
     void background<void>({ kind: "reading:clear-intent", windowId, id: intent.id }).catch(() => {});
-    if (Date.now() - intent.createdAt <= intentLifetime) void changeReading(intent.tabId, "scan");
+    if (Date.now() - intent.createdAt > intentLifetime) return;
+    if (intent.mode === "ai" && !intent.pageUrl) {
+      setError({ tabId: intent.tabId, message: "Hãy bấm “Phân tích trang bằng AI” trên bài đang đọc." });
+      return;
+    }
+    void changeReading(intent.tabId, intent.mode ?? "scan", intent.pageUrl);
   }, [busyTab, changeReading, intent, tabId, windowId]);
 
   return (
@@ -211,12 +217,12 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
       </div>
       <div className="reading-actions">
         <button className="primary" type="button" disabled={tabId === undefined || busyTab !== undefined}
-          onClick={() => { if (tabId !== undefined) void changeReading(tabId, "ai"); }}>
+          onClick={() => { if (tabId !== undefined) void changeReading(tabId, "ai", tab?.url); }}>
           <Sparkles size={16} />{status.ai ? "Phân tích lại bằng AI" : "Phân tích trang bằng AI"}
         </button>
         {progress && <button className="text-button" type="button" onClick={() => analysis.current?.abort()}>Hủy phân tích</button>}
       </div>
-      <p className="muted reading-disclosure">Khi bấm phân tích, văn bản của trang được gửi đến máy chủ Voca và nhà cung cấp AI đã cấu hình.</p>
+      <p className="muted reading-disclosure">Khi bấm phân tích, toàn bộ HTML của tab hiện tại được gửi tới máy chủ Voca. Voca trích phần chữ cần phân tích để gửi tới nhà cung cấp AI đã cấu hình.</p>
       <div className="reading-actions reading-options">
         <button className="text-button" type="button" disabled={tabId === undefined || busyTab !== undefined}
           onClick={() => { if (tabId !== undefined) void changeReading(tabId, "scan"); }}>Chỉ tô màu kho từ</button>
@@ -224,9 +230,15 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
           onClick={() => { if (tabId !== undefined) void changeReading(tabId, { kind: "reading:disable" }); }}>Tắt trên tab</button>}
       </div>
       <label className="setting">
+        <span>Hiện đánh dấu</span>
+        <input type="checkbox" role="switch" checked={status.enabled && status.highlights}
+          disabled={tabId === undefined || !status.enabled || busyTab !== undefined}
+          onChange={(event) => { if (tabId !== undefined) void changeReading(tabId, { kind: "reading:highlights", visible: event.target.checked }); }} />
+      </label>
+      <label className="setting">
         <span>Hiện nghĩa Việt <small>Dưới chữ gốc</small></span>
         <input type="checkbox" role="switch" aria-label="Hiện nghĩa Việt" checked={status.enabled && status.meanings}
-          disabled={tabId === undefined || !status.enabled || busyTab !== undefined}
+          disabled={tabId === undefined || !status.enabled || !status.highlights || busyTab !== undefined}
           onChange={(event) => { if (tabId !== undefined) void changeReading(tabId, { kind: "reading:meanings", visible: event.target.checked }); }} />
       </label>
       <label className="setting">
@@ -237,13 +249,15 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
       </label>
       <div className="reading-status muted" role="status">
         {progress && busyTab === tabId
-          ? progress.total ? `AI đã xử lý ${progress.done}/${progress.total} phần của trang.` : "Đang lấy nội dung chữ của trang…"
+          ? progress.total ? `AI đã xử lý ${progress.done}/${progress.total} phần của trang.` : "Đang gửi HTML của trang tới Voca…"
           : status.scanning || (busyTab === tabId && busyTab !== undefined)
           ? "Đang cập nhật trang…"
+          : status.enabled && !status.highlights
+            ? "Đã ẩn đánh dấu. Bật lại để tiếp tục đọc."
           : status.enabled
             ? status.matches ? `Đã tô màu ${status.matches} vị trí trên trang.` : "Chưa có từ trong kho khớp với trang này."
             : "Bật trên trang web bạn đang đọc."}
-        {status.enabled && <p>Rê chuột trên chữ đã tô để xem nghĩa{status.ai ? " theo ngữ cảnh" : ""}.</p>}
+        {status.enabled && status.highlights && <p>Rê chuột để xem nhanh. Bấm vào chữ đã tô để mở chi tiết.</p>}
       </div>
       {error && error.tabId === tabId && <p className="notice error" role="alert">{error.message}</p>}
       <ul className="legend" aria-label="Cấp độ từ vựng">

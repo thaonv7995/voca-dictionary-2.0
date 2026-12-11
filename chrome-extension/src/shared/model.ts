@@ -15,6 +15,9 @@ export interface Card {
   language: Language;
   level: Level;
   meaningVi: string | null;
+  ipa?: string | null;
+  pronunciation?: string | null;
+  examples?: string[] | null;
 }
 
 export interface User {
@@ -23,8 +26,17 @@ export interface User {
   displayName: string | null;
 }
 
-export type ReadingCard = Pick<Card, "word" | "language" | "level" | "meaningVi">;
+export type ReadingCard = Pick<Card, "word" | "language" | "level" | "meaningVi"> & {
+  slug?: string;
+  pronunciation?: string;
+  example?: string;
+};
 export type RecentCard = Pick<Card, "id" | "slug" | "word" | "language" | "level">;
+
+export function toReadingCard({ slug, word, language, level, meaningVi, ipa, pronunciation, examples }: Card): ReadingCard {
+  return { slug, word, language, level, meaningVi, pronunciation: ipa?.trim() || pronunciation?.trim(),
+    example: examples?.find((example) => example.trim()) };
+}
 
 export const MAX_TERM_LENGTH = 160;
 export const MAX_MEANING_LENGTH = 500;

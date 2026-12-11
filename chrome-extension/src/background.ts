@@ -1,10 +1,11 @@
 import {
-  ADD_MENU, PANEL_PATH, READING_MENU, RECENT_KEY, SERVER_KEY, SESSION_KEY, captureKey, readingIntentKey,
-  type Access, type BackgroundRequest, type Capture, type Connection, type ReadingIntent, type ReadingRequest,
+  ADD_MENU, AI_READING_MENU, AI_READING_TITLE, LOCAL_READING_TITLE, PANEL_PATH, READING_MENU, RECENT_KEY,
+  SERVER_KEY, SESSION_KEY, captureKey, readingIntentKey, sendToReadingTabs,
+  type Access, type BackgroundRequest, type Capture, type Connection, type ReadingCardAction, type ReadingIntent,
   type Reply, type SelectionCapture, type SessionView,
 } from "./shared/messages";
-import { MAX_MEANING_LENGTH, tidyTerm, type RecentCard } from "./shared/model";
-import { ApiError, DEFAULT_ORIGIN, serverRequest } from "./shared/server";
+import { LEVEL_LABELS, MAX_MEANING_LENGTH, MAX_TERM_LENGTH, tidyTerm, toReadingCard, type Card, type RecentCard } from "./shared/model";
+import { ApiError, authenticatedRequest, cardUrl, DEFAULT_ORIGIN, serverRequest } from "./shared/server";
 import { normalizeServerOrigin, serverPermission } from "./shared/server-origin";
 
 interface AuthResult {
@@ -57,9 +58,7 @@ function sessionExpired(): ApiError {
 
 async function clearSession(): Promise<void> {
   await sessionStorage.remove([SESSION_KEY, RECENT_KEY]);
-  const tabs = await chrome.tabs.query({});
-  const message: ReadingRequest = { kind: "reading:disable" };
-  await Promise.allSettled(tabs.flatMap(({ id }) => id === undefined ? [] : [chrome.tabs.sendMessage(id, message)]));
+  await sendToReadingTabs({ kind: "reading:disable" });
 }
 
 async function revoke(session: Session): Promise<void> {
@@ -174,10 +173,55 @@ async function handleRequest(message: BackgroundRequest): Promise<unknown> {
   });
 }
 
-chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapture, sender, respond: (reply: Reply<unknown>) => void) => {
+async function readingCardAction(message: ReadingCardAction): Promise<void> {
+  const { sessionId } = message;
+  const access = (rejectedToken?: string) => handleRequest({ kind: "token", sessionId, rejectedToken }) as Promise<Access>;
+  if (message.kind !== "card:level" && message.language !== "en" && message.language !== "zh-CN") {
+    throw new ApiError(400, "INVALID_LANGUAGE", "Không nhận diện được ngôn ngữ của thẻ.");
+  }
+  if (message.kind !== "card:save-mastered") {
+    const { slug } = message;
+    if (typeof slug !== "string" || !slug || slug.length > 512 || /[/\\%]|^\.{1,2}$/u.test(slug)) {
+      throw new ApiError(400, "INVALID_CARD", "Không nhận diện được thẻ Voca.");
+    }
+    if (message.kind === "card:open") {
+      const { origin } = await access();
+      await chrome.tabs.create({ url: cardUrl(origin, slug, message.language) });
+      return;
+    }
+  }
+  const signal = AbortSignal.timeout(15_000);
+  let card: Card;
+  if (message.kind === "card:save-mastered") {
+    const word = typeof message.word === "string" ? tidyTerm(message.word.slice(0, 1_000)) : "";
+    const meaningVi = typeof message.meaningVi === "string" ? message.meaningVi.trim() : "";
+    if (!/[\p{L}\p{N}]/u.test(word) || Array.from(word).length > MAX_TERM_LENGTH
+      || !meaningVi || meaningVi.length > MAX_MEANING_LENGTH) {
+      throw new ApiError(400, "INVALID_CARD", "Hãy mở Voca để kiểm tra từ và nghĩa trước khi lưu.");
+    }
+    card = await authenticatedRequest<Card>(access, "/api/cards", {
+      method: "POST", body: JSON.stringify({ word, meaningVi, language: message.language, level: "mastered" }), signal,
+    });
+    const { id, slug, language, level } = card;
+    await handleRequest({ kind: "recent", sessionId, card: { id, slug, language, level, word: card.word } });
+  } else {
+    if (!Object.hasOwn(LEVEL_LABELS, message.level)) {
+      throw new ApiError(400, "INVALID_LEVEL", "Cấp độ không hợp lệ.");
+    }
+    card = await authenticatedRequest<Card>(access, "/api/cards/" + encodeURIComponent(message.slug) + "/level", {
+      method: "PATCH", body: JSON.stringify({ level: message.level }), signal,
+    });
+  }
+  const current = await readSession();
+  if (current?.id !== sessionId || current.origin !== await currentOrigin()) throw sessionExpired();
+  await sendToReadingTabs({ kind: "reading:upsert", sessionId, card: toReadingCard(card) });
+}
+
+chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapture | ReadingCardAction, sender, respond: (reply: Reply<unknown>) => void) => {
   if (sender.id !== chrome.runtime.id) return;
+  const fromReading = sender.tab && sender.frameId === 0 && /^https?:\/\//u.test(sender.url ?? "");
   if (message.kind === "capture:selection") {
-    if (!sender.tab || sender.frameId !== 0 || !/^https?:\/\//u.test(sender.url ?? "") || typeof message.text !== "string") return;
+    if (!fromReading || !sender.tab || typeof message.text !== "string") return;
     const text = tidyTerm(message.text.slice(0, 1_000));
     if (!text) return;
     const windowId = sender.tab.windowId;
@@ -191,8 +235,15 @@ chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapt
     }).catch(() => respond({ ok: false, status: 401, code: "SESSION_EXPIRED", message: "Hãy mở lại Voca." }));
     return true;
   }
-  if (sender.url !== chrome.runtime.getURL(PANEL_PATH)) return;
-  void handleRequest(message).then(
+  let request: Promise<unknown>;
+  if (message.kind === "card:open" || message.kind === "card:level" || message.kind === "card:save-mastered") {
+    if (!fromReading) return;
+    request = readingCardAction(message);
+  } else {
+    if (sender.url !== chrome.runtime.getURL(PANEL_PATH)) return;
+    request = handleRequest(message);
+  }
+  void request.then(
     (data) => respond({ ok: true, data }),
     (error: unknown) => {
       if (error instanceof ApiError) {
@@ -220,22 +271,37 @@ chrome.runtime.onInstalled.addListener(() => {
     });
     chrome.contextMenus.create({
       id: READING_MENU,
-      title: "Tô màu từ Voca trên trang này",
+      title: LOCAL_READING_TITLE,
+      contexts: ["page"],
+      documentUrlPatterns: webPages,
+    });
+    chrome.contextMenus.create({
+      id: AI_READING_MENU,
+      title: AI_READING_TITLE,
       contexts: ["page"],
       documentUrlPatterns: webPages,
     });
   });
-  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+  // The automatic side panel toggle skips the activeTab grant in Chromium.
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
+});
+
+chrome.action.onClicked.addListener((tab) => {
+  void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (tab?.id === undefined || (info.menuItemId !== ADD_MENU && info.menuItemId !== READING_MENU)) return;
+  if (tab?.id === undefined || (info.menuItemId !== ADD_MENU && info.menuItemId !== READING_MENU && info.menuItemId !== AI_READING_MENU)) return;
   // Chrome requires sidePanel.open to run directly in the context menu gesture.
   void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
   if (info.menuItemId === ADD_MENU) {
     void captureSelection(tab.windowId, tidyTerm(info.selectionText ?? "").slice(0, 1_000));
   } else {
-    const intent: ReadingIntent = { id: crypto.randomUUID(), createdAt: Date.now(), tabId: tab.id };
+    const intent: ReadingIntent = {
+      id: crypto.randomUUID(), createdAt: Date.now(), tabId: tab.id,
+      mode: info.menuItemId === AI_READING_MENU ? "ai" : "scan",
+      pageUrl: info.menuItemId === AI_READING_MENU ? info.pageUrl : undefined,
+    };
     void windowTask(() => sessionStorage.set({ [readingIntentKey(tab.windowId)]: intent }));
   }
 });

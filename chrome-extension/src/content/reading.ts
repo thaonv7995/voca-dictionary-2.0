@@ -1,10 +1,10 @@
 import type { ReadingRequest, ReadingStatus } from "../shared/messages";
-import type { AnalyzedBlock, PageSnapshot, PageTerm } from "../shared/page-analysis";
+import type { AnalyzedSegment, PageSnapshot, PageTerm } from "../shared/page-analysis";
 import { LEVEL_LABELS, termKey, type ReadingCard } from "../shared/model";
 import { createMatcher, type Match } from "./matcher";
 import { createQuickAdd } from "./quick-add";
 import { capturePage, type CapturedPage } from "./page-snapshot";
-import { createReadingTooltip } from "./reading-tooltip";
+import { createReadingTooltip, type TooltipEntry } from "./reading-tooltip";
 
 const excluded = [
   "head", "script", "style", "noscript", "iframe", "svg", "math", "canvas", "video", "audio",
@@ -29,6 +29,7 @@ function cardKey(language: string, word: string): string {
 function install(): void {
   let sessionId: string | undefined;
   let vocabulary: ReadingCard[] = [];
+  let highlights = true;
   let meanings = true;
   let quickAdd = true;
   const setQuickAddSession = createQuickAdd();
@@ -43,7 +44,7 @@ function install(): void {
   const edits = new Set<Text>();
   const runs = new Map<Text, AnnotatedRun>();
   const generatedText = new WeakSet<Text>();
-  const annotations = new Set<HTMLElement>();
+  const annotations = new Map<HTMLElement, () => void>();
   const observer = new MutationObserver(queueMutations);
 
   function eligible(node: Text): boolean {
@@ -82,26 +83,46 @@ function install(): void {
     ruby.dataset.vocaNote = "";
     if (continuation) ruby.dataset.vocaContinuation = "";
     const word = document.createElement("mark");
-    const saved = term && (savedByWord.get(cardKey(term.language, term.surface)) ?? savedByWord.get(cardKey(term.language, term.lemma)));
-    const level = term ? saved?.level ?? term.level : card.level;
-    word.dataset.vocaLevel = level ?? "unsaved";
     word.textContent = text;
-    const meaning = (term?.meaningVi || saved?.meaningVi || card.meaningVi || "").trim();
-    word.setAttribute("aria-label", (term?.surface ?? text) + " · " + (level ? LEVEL_LABELS[level] : "Chưa có trong kho"));
-    if (sessionId) tooltip.attach(word, {
-      word: term?.surface ?? text, lemma: term?.lemma ?? card.word, level,
-      meaningVi: meaning, context: term?.context,
-    }, sessionId);
     ruby.append(word);
-    if (meaning && !continuation) {
-      const gloss = document.createElement("rt");
+    const gloss = continuation ? undefined : document.createElement("rt");
+    if (gloss) {
       gloss.lang = "vi";
-      const characters = Array.from(meaning);
-      gloss.textContent = characters.length <= 80 ? meaning : characters.slice(0, 79).join("").trimEnd() + "…";
       ruby.append(gloss);
     }
-    ruby.toggleAttribute("data-voca-hide-meaning", !meanings || !meaning || !!continuation);
-    annotations.add(ruby);
+
+    let entry: TooltipEntry;
+    const update = () => {
+      const saved = (term && savedByWord.get(cardKey(term.language, term.surface)))
+        ?? savedByWord.get(cardKey(card.language, card.word));
+      const level = saved?.level ?? (term ? term.level : card.level);
+      const meaningVi = (term?.meaningVi || (saved ?? card).meaningVi || "").trim();
+      entry = {
+        word: term?.surface ?? text, lemma: term?.lemma ?? card.word, language: card.language,
+        level, meaningVi, context: term?.context, slug: saved?.slug,
+        pronunciation: saved?.pronunciation, example: saved?.example,
+      };
+      word.dataset.vocaLevel = level ?? "unsaved";
+      if (highlights) {
+        word.tabIndex = 0;
+        word.setAttribute("role", "button");
+        word.setAttribute("aria-label", entry.word + " · " + (level ? LEVEL_LABELS[level] : "Chưa có trong kho"));
+      } else {
+        word.removeAttribute("tabindex");
+        word.removeAttribute("role");
+        word.removeAttribute("aria-label");
+      }
+      if (gloss) {
+        const characters = Array.from(meaningVi);
+        const visibleText = characters.length <= 80 ? meaningVi : characters.slice(0, 79).join("").trimEnd() + "…";
+        if (gloss.textContent !== visibleText) gloss.textContent = visibleText;
+      }
+      ruby.toggleAttribute("data-voca-hide-highlight", !highlights);
+      ruby.toggleAttribute("data-voca-hide-meaning", !highlights || !meanings || !meaningVi || !gloss);
+    };
+    update();
+    if (sessionId) tooltip.attach(word, () => highlights && word.isConnected ? entry : undefined, sessionId);
+    annotations.set(ruby, update);
     return ruby;
   }
 
@@ -133,7 +154,10 @@ function install(): void {
   function release(anchor: Text, run: AnnotatedRun): void {
     if (anchor.isConnected && anchor.data === run.prefix) anchor.data = run.source;
     for (const node of run.inserted) {
-      if (node instanceof HTMLElement) annotations.delete(node);
+      if (node instanceof HTMLElement) {
+        tooltip.detach(node);
+        annotations.delete(node);
+      }
       node.remove();
     }
     runs.delete(anchor);
@@ -182,10 +206,14 @@ function install(): void {
     for (const [anchor, run] of runs) release(anchor, run);
   }
 
-  function scan(cards: ReadingCard[]): void {
-    restore();
+  function indexCards(cards: ReadingCard[]): void {
     matcher = createMatcher(cards);
     savedByWord = new Map(cards.map((card) => [cardKey(card.language, card.word), card]));
+  }
+
+  function scan(cards: ReadingCard[]): void {
+    restore();
+    indexCards(cards);
     if (document.body) enqueue(document.body);
     watch();
     schedule();
@@ -197,19 +225,18 @@ function install(): void {
     return run?.prefix === node.data ? run.source : node.data;
   }
 
-  function alignPage(captured: CapturedPage, blocks: AnalyzedBlock[]): Map<Text, AnalyzedText> {
+  function alignPage(captured: CapturedPage, blocks: AnalyzedSegment[]): Map<Text, AnalyzedText> {
     const byNode = new Map<Text, AnalyzedText>();
-    if (!("blocks" in captured.response)) return byNode;
-    const original = new Map(captured.response.blocks.map((block) => [block.id, block.text]));
     for (const block of blocks) {
       const position = captured.positions.get(block.id);
-      const text = original.get(block.id);
-      if (!position || !text) continue;
+      const text = block.text;
+      if (!position || !text || !Number.isInteger(block.start) || block.start < 0
+        || position.text.slice(block.start, block.start + text.length) !== text) continue;
       for (const term of block.terms) {
         if (!Number.isInteger(term.start) || !Number.isInteger(term.end) || term.start < 0 || term.end <= term.start
           || term.end > text.length || text.slice(term.start, term.end) !== term.surface) continue;
-        const from = position.start + term.start;
-        const to = position.start + term.end;
+        const from = block.start + term.start;
+        const to = block.start + term.end;
         const pieces = position.pieces.filter((piece) => from < piece.start + piece.text.length && to > piece.start);
         if (pieces.some((piece) => !piece.node.isConnected || piece.node.parentElement?.closest(excluded)
           || originalText(piece.node) !== piece.text)) continue;
@@ -230,18 +257,20 @@ function install(): void {
     return byNode;
   }
 
-  function setMeanings(visible: boolean): void {
-    meanings = visible;
-    for (const ruby of annotations) {
-      ruby.toggleAttribute("data-voca-hide-meaning", !visible || !ruby.querySelector("rt"));
-    }
+  function refreshAnnotations(): void {
+    for (const update of annotations.values()) update();
+    tooltip.refresh();
   }
 
   chrome.runtime.onMessage.addListener((message: ReadingRequest, sender, respond: (status: ReadingStatus | PageSnapshot | null) => void) => {
     if (sender.id !== chrome.runtime.id || !message.kind?.startsWith("reading:")) return;
     switch (message.kind) {
       case "reading:snapshot":
-        snapshot = capturePage(excluded, originalText);
+        if (message.expectedUrl && location.href !== message.expectedUrl) {
+          respond({ error: "page-changed" });
+          return;
+        }
+        snapshot = capturePage(excluded, originalText, (node) => node instanceof HTMLElement && annotations.has(node));
         respond(snapshot.response);
         return;
       case "reading:ai-apply":
@@ -269,13 +298,24 @@ function install(): void {
       case "reading:upsert":
         if (sessionId === message.sessionId) {
           const card = message.card;
-          const key = termKey(card.word);
-          vocabulary = [card, ...vocabulary.filter((entry) => entry.language !== card.language || termKey(entry.word) !== key)];
-          scan(vocabulary);
+          const key = cardKey(card.language, card.word);
+          if (savedByWord.has(key)) {
+            vocabulary = vocabulary.map((entry) => cardKey(entry.language, entry.word) === key ? card : entry);
+            indexCards(vocabulary);
+            refreshAnnotations();
+          } else {
+            vocabulary = [card, ...vocabulary];
+            scan(vocabulary);
+          }
         }
         break;
+      case "reading:highlights":
+        highlights = message.visible;
+        refreshAnnotations();
+        break;
       case "reading:meanings":
-        setMeanings(message.visible);
+        meanings = message.visible;
+        refreshAnnotations();
         break;
       case "reading:quick-add":
         quickAdd = message.visible;
@@ -285,6 +325,7 @@ function install(): void {
         if (!message.sessionId || sessionId === message.sessionId) {
           sessionId = undefined;
           vocabulary = [];
+          highlights = true;
           meanings = true;
           quickAdd = true;
           setQuickAddSession(undefined);
@@ -299,9 +340,10 @@ function install(): void {
     }
     respond({
       enabled: !!sessionId,
+      highlights,
       meanings,
       quickAdd,
-      matches: [...annotations].filter((ruby) => !ruby.hasAttribute("data-voca-continuation")).length,
+      matches: [...annotations.keys()].filter((ruby) => !ruby.hasAttribute("data-voca-continuation")).length,
       scanning: pending.size > 0,
       ai,
     });

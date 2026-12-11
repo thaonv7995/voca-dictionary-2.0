@@ -21,9 +21,6 @@ import java.util.Set;
 
 @Service
 public class PageAnalysisService {
-    private static final int MAX_BLOCK_LENGTH = 1_500;
-    private static final int MAX_BATCH_LENGTH = 5_200;
-    private static final int MAX_BATCH_BLOCKS = 32;
     private static final int MAX_TERM_LENGTH = 160;
     private static final int MAX_ITEMS_PER_BLOCK = 24;
     private static final String SYSTEM_PROMPT = """
@@ -69,13 +66,22 @@ public class PageAnalysisService {
 
     public record Result(List<AnalyzedBlock> blocks) {}
 
+    record Context(AiConfigResolver.LlmConfig config, List<Card> vocabulary) {}
+
+    Context context(Long ownerId) {
+        return new Context(config.resolveLlm(ownerId), cards.findByOwnerIdOrderByCreatedAtDesc(ownerId));
+    }
+
     public Result analyze(Long ownerId, List<Block> blocks) {
         validate(blocks);
-        var llmConfig = config.resolveLlm(ownerId);
-        String output = llm.complete(llmConfig, List.of(
+        return analyze(context(ownerId), blocks);
+    }
+
+    Result analyze(Context context, List<Block> blocks) {
+        String output = llm.complete(context.config(), List.of(
                 Map.of("role", "system", "content", SYSTEM_PROMPT),
                 Map.of("role", "user", "content", serialize(blocks))));
-        return interpret(blocks, output, cards.findByOwnerIdOrderByCreatedAtDesc(ownerId));
+        return interpret(blocks, output, context.vocabulary());
     }
 
     Result interpret(List<Block> blocks, String output, List<Card> vocabulary) {
@@ -179,15 +185,15 @@ public class PageAnalysisService {
     }
 
     private static void validate(List<Block> blocks) {
-        if (blocks == null || blocks.isEmpty() || blocks.size() > MAX_BATCH_BLOCKS) throw invalidInput();
+        if (blocks == null || blocks.isEmpty() || blocks.size() > ReadingPage.MAX_BATCH_BLOCKS) throw invalidInput();
         Set<Integer> ids = new HashSet<>();
         int length = 0;
         for (Block block : blocks) {
             if (block == null || block.id() < 0 || !ids.add(block.id()) || block.text() == null
-                    || block.text().isBlank() || block.text().length() > MAX_BLOCK_LENGTH) throw invalidInput();
+                    || block.text().isBlank() || block.text().length() > ReadingPage.MAX_BLOCK_LENGTH) throw invalidInput();
             length += block.text().length();
         }
-        if (length > MAX_BATCH_LENGTH) throw invalidInput();
+        if (length > ReadingPage.MAX_BATCH_LENGTH) throw invalidInput();
     }
 
     private String serialize(List<Block> blocks) {
