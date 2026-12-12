@@ -86,7 +86,7 @@ cd ../web && npm install && npm run dev
 ```bash
 cd web && npm run build                    # → web/dist
 cd ../backend && ./gradlew bootJar         # nhúng web/dist vào jar
-java -jar build/libs/voca-backend-2.6.1.jar
+java -jar build/libs/voca-backend-2.6.3.jar
 ```
 
 GitHub Actions đóng gói JAR, installer và `voca-chrome.zip` khi push tag `v*.*.*` (`.github/workflows/release.yml`).

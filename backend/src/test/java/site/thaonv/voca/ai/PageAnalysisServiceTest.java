@@ -33,15 +33,16 @@ class PageAnalysisServiceTest {
         known.setLanguage("en");
         known.setWord("look forward to");
         known.setLevel("known");
+        known.setIpa("/lʊk ˈfɔrwɚd tə/");
         when(cards.findByOwnerIdOrderByCreatedAtDesc(77L)).thenReturn(List.of(known));
         when(llm.complete(eq(llmConfig), anyList(), eq(LlmClient.DEFAULT_TIMEOUT))).thenReturn("""
                 {"blocks":[{"id":3,"chunks":[
                   {"text":"We looked forward to the launch","terms":[
-                    {"surface":"looked forward to","lemma":"look forward to","meaningVi":"mong chờ"},
+                    {"surface":"looked forward to","lemma":"look forward to","meaningVi":"mong chờ","ipa":"/lʊkt ˈfɔrwɚd tə/"},
                     {"surface":"launch","lemma":"launch","meaningVi":"buổi ra mắt"}
                   ]},
                   {"text":"then 学以致用.","terms":[
-                    {"surface":"学以致用","lemma":"学以致用","meaningVi":"học đi đôi với hành"}
+                    {"surface":"学以致用","lemma":"学以致用","meaningVi":"học đi đôi với hành","pinyin":"xué yǐ zhì yòng"}
                   ]}
                 ]}]}
                 """);
@@ -50,10 +51,32 @@ class PageAnalysisServiceTest {
         assertEquals(3, terms.size());
         assertEquals("looked forward to", paragraph.substring(terms.get(0).start(), terms.get(0).end()));
         assertEquals("known", terms.get(0).level());
+        assertEquals("/lʊkt ˈfɔrwɚd tə/", terms.get(0).ipa());
+        assertEquals("/lʊk ˈfɔrwɚd tə/", terms.get(0).lemmaIpa());
         assertEquals("We looked forward to the launch", terms.get(0).context());
         assertNull(terms.get(1).level());
         assertEquals("zh-CN", terms.get(2).language());
+        assertNull(terms.get(2).ipa());
+        assertEquals("xué yǐ zhì yòng", terms.get(2).pronunciation());
         verify(cards).findByOwnerIdOrderByCreatedAtDesc(77L);
+    }
+
+    @Test
+    void acceptsQuotedIdsAndKeepsDictionaryAndSurfaceIpaSeparate() {
+        String output = """
+                {"blocks":[{"id":"0","terms":[
+                    {"word":"greet guests","pronunciation":"/ɡrit ɡɛsts/"},
+                    {"surface":"applauded","lemma":"applaud","ipa":"/əˈplɔdɪd/","lemmaIpa":"/əˈplɔd/"},
+                    {"surface":"again","ipa":" "}]},
+                    {"id":2.3,"terms":[{"surface":"missed"}]}]}
+                """;
+        var terms = service.interpret(List.of(new PageAnalysisService.Block(0, "Greet guests. They applauded again.")),
+                output, Map.of()).blocks().getFirst().terms();
+        assertEquals(3, terms.size());
+        assertEquals("/ɡrit ɡɛsts/", terms.getFirst().ipa());
+        assertEquals("/əˈplɔdɪd/", terms.get(1).ipa());
+        assertEquals("/əˈplɔd/", terms.get(1).lemmaIpa());
+        assertNull(terms.get(2).ipa());
     }
 
     @Test
@@ -70,6 +93,41 @@ class PageAnalysisServiceTest {
                 .blocks().getFirst().terms();
         assertEquals(List.of(paragraph.indexOf("new."), paragraph.lastIndexOf("new.")),
                 terms.stream().map(PageAnalysisService.Term::start).toList());
+    }
+
+    @Test
+    void mapsReorderedPhrasesAndTypographicVariantsToExactBrowserOffsets() {
+        String paragraph = "🌿 She’ll  set\u00a0up the banquet. An ex‑wife’s gift. She’ll set up the banquet.";
+        String output = """
+                {"blocks":[{"id":4,"terms":[
+                    {"surface":"ex-wife's gift","meaningVi":"món quà"},
+                    {"surface":"she'll set up the banquet","lemma":"set up the banquet"},
+                    {"surface":"banquet"},
+                    {"surface":"She'll set up the banquet"},
+                    {"surface":"missing phrase"}
+                ]}]}
+                """;
+        var terms = service.interpret(List.of(new PageAnalysisService.Block(4, paragraph)), output, Map.of())
+                .blocks().getFirst().terms();
+        assertEquals(List.of("She’ll  set\u00a0up the banquet", "ex‑wife’s gift", "She’ll set up the banquet"),
+                terms.stream().map(PageAnalysisService.Term::surface).toList());
+        for (var term : terms) assertEquals(term.surface(), paragraph.substring(term.start(), term.end()));
+        assertEquals("An ex‑wife’s gift.", terms.get(1).context());
+    }
+
+    @Test
+    void toleratesDifferentQuoteStylesInLegacyChunksWithoutMatchingUnrelatedText() {
+        String paragraph = "My friend’s \u201cnew\u201d job is part‑time.";
+        String output = """
+                {"blocks":[{"id":5,"chunks":[
+                    {"text":"My friend's “new” job is part-time.","terms":[
+                        {"surface":"part-time"},{"surface":"MY FRIEND'S"}]},
+                    {"text":"This is a different quote","terms":[{"surface":"job"}]}
+                ]}]}
+                """;
+        var terms = service.interpret(List.of(new PageAnalysisService.Block(5, paragraph)), output, Map.of())
+                .blocks().getFirst().terms();
+        assertEquals(List.of("My friend’s", "part‑time"), terms.stream().map(PageAnalysisService.Term::surface).toList());
     }
 
     @Test

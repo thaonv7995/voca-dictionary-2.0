@@ -37,18 +37,11 @@ export interface Capture {
   manual?: boolean;
 }
 
-export interface ReadingIntent {
-  id: string;
-  tabId: number;
-  createdAt: number;
-  mode: ReadingMode;
-  pageUrl?: string;
-}
-
 export type BackgroundRequest =
   | { kind: "connection" }
   | { kind: "panel:open"; windowId: number; draft?: Pick<Capture, "text" | "meaningVi" | "language" | "manual"> }
-  | { kind: "panel:analyze"; windowId: number; tabId: number; pageUrl: string }
+  | { kind: "reading:analyze"; tabId: number; sessionId: string; pageUrl: string }
+  | { kind: "reading:stop"; tabId: number; job: string }
   | { kind: "reading:scan"; sessionId: string; tabId: number }
   | SaveCardRequest
   | { kind: "server:set"; origin: string }
@@ -56,8 +49,7 @@ export type BackgroundRequest =
   | { kind: "logout"; sessionId: string }
   | { kind: "token"; sessionId: string; rejectedToken?: string }
   | { kind: "recent"; sessionId: string; card: RecentCard }
-  | { kind: "capture:clear"; windowId: number; id: string }
-  | { kind: "reading:clear-intent"; windowId: number; id: string };
+  | { kind: "capture:clear"; windowId: number; id: string };
 
 export interface SelectionCapture {
   kind: "capture:selection";
@@ -68,7 +60,7 @@ export interface SelectionCapture {
 
 export type SaveCardRequest = { sessionId: string; word: string; language: Language } & (
   | { kind: "card:create-ai" }
-  | { kind: "card:save" | "card:save-mastered"; meaningVi: string }
+  | { kind: "card:save" | "card:save-mastered"; meaningVi: string; pronunciation?: string }
 );
 
 export type ReadingCardAction = SaveCardRequest | ({ sessionId: string } & (
@@ -78,8 +70,11 @@ export type ReadingCardAction = SaveCardRequest | ({ sessionId: string } & (
 
 export type ReadingRequest =
   | { kind: "reading:status" }
+  | { kind: "reading:begin"; job: string; url: string }
+  | { kind: "reading:progress"; job: string; done: number; total: number; failed: number }
+  | { kind: "reading:finish"; job: string; error?: string; stopped?: boolean }
   | { kind: "reading:snapshot"; expectedUrl?: string }
-  | { kind: "reading:ai-apply"; sessionId: string; snapshotId: string; blocks: AnalyzedSegment[]; cards?: ReadingCard[] }
+  | { kind: "reading:ai-apply"; job: string; sessionId: string; snapshotId: string; blocks: AnalyzedSegment[]; cards?: ReadingCard[] }
   | { kind: "reading:ai-end"; snapshotId: string }
   | { kind: "reading:enable"; sessionId: string; cards: ReadingCard[] }
   | { kind: "reading:upsert"; sessionId: string; card: ReadingCard }
@@ -96,6 +91,7 @@ export interface ReadingStatus {
   matches: number;
   scanning: boolean;
   ai: boolean;
+  analysisId?: string;
 }
 
 export type Reply<T> =
@@ -103,7 +99,6 @@ export type Reply<T> =
   | { ok: false; status: number; code: string; message: string };
 
 export const captureKey = (windowId: number) => "voca.capture." + windowId;
-export const readingIntentKey = (windowId: number) => "voca.reading." + windowId;
 
 export async function sendToReadingTabs(message: ReadingRequest): Promise<void> {
   const tabs = await chrome.tabs.query({});

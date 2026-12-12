@@ -55,6 +55,32 @@ class ReadingPageTest {
     }
 
     @Test
+    void assignsSentenceGroupsSeparateIdsWithinTheSameRequest() {
+        String text = "A reader looks forward to another chapter. ".repeat(24);
+        var batches = ReadingPage.batches(SNAPSHOT, "<body>" + marked(8, text) + "</body>");
+        assertEquals(1, batches.size());
+        assertTrue(batches.getFirst().size() >= 3);
+        for (var segment : batches.getFirst()) {
+            assertEquals(8, segment.groupId());
+            assertTrue(segment.block().text().endsWith("chapter."));
+            assertTrue(text.startsWith(segment.block().text(), segment.start()));
+        }
+    }
+
+    @Test
+    void limitsReviewAndSkipsRepetitionsAndProperNames() {
+        var review = new ReadingPage.CoverageReview();
+        review.collect(0, 0, "word ".repeat(190), List.of());
+        review.collect(1, 0, "Minh Phong, Huong, Anna, John, David, Jane, Alex, Morgan.", List.of());
+        for (int i = 0; i < 50; i++) {
+            review.collect(2, i * 100, "we always try to set aside some time for our children.", List.of());
+        }
+        assertTrue(review.batch().stream().allMatch(gap -> gap.groupId() == 2));
+        assertTrue(review.batch().size() > 0 && review.batch().size() <= ReadingPage.MAX_BATCH_BLOCKS);
+        assertTrue(review.batch().stream().mapToInt(gap -> gap.block().text().length()).sum() <= 1200);
+    }
+
+    @Test
     void keepsUtf16OffsetsAndBatchLimits() {
         String longText = "a".repeat(1499) + "🪴 " + "A sentence. ".repeat(300);
         String html = "<p>" + marked(0, longText) + "</p>" + IntStream.rangeClosed(1, 90)

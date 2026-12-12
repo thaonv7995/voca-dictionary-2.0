@@ -147,6 +147,24 @@ class PageAnalysisControllerTest {
     }
 
     @Test
+    void streamsFirstResultsThenReviewsOnlyLongGapsOnceWithOriginalOffsets() throws Exception {
+        String prefix = "  🌳 Take off. ";
+        String gap = "we have plenty of time to set up the banquet and prepare the tables.";
+        when(llm.complete(eq(config), anyList(), eq(batchTimeout))).thenReturn("""
+                {"blocks":[{"id":0,"terms":[{"surface":"Take off","meaningVi":"cất cánh"}]}]}
+                """, """
+                {"blocks":[{"id":0,"terms":[{"surface":"set up the banquet","ipa":"/sɛt ʌp ðə ˈbæŋkwɪt/"}]}]}
+                """);
+        String stream = analyzePage("<p>" + ReadingPageTest.marked(12, prefix + gap) + "</p>")
+                .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(stream).containsSubsequence("event:batch", "\"surface\":\"Take off\"", "event:batch",
+                "\"id\":12,\"start\":" + prefix.length(), "\"ipa\":\"/sɛt ʌp ðə ˈbæŋkwɪt/\"", "event:done");
+        verify(llm, times(2)).complete(eq(config), anyList(), eq(batchTimeout));
+        verify(llm).complete(eq(config), argThat(messages -> messages.getLast().get("content")
+                .equals("{\"blocks\":[{\"id\":0,\"text\":\"" + gap + "\"}]}")), eq(batchTimeout));
+    }
+
+    @Test
     void reportsTimeoutOnTheOpenStreamWithoutResendingTheBatch() throws Exception {
         when(llm.complete(eq(config), anyList(), eq(batchTimeout)))
                 .thenThrow(new ApiException(HttpStatus.GATEWAY_TIMEOUT, "LLM_TIMEOUT", "Timeout message"));

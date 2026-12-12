@@ -1,5 +1,5 @@
-import type { AnalyzedSegment } from "../shared/page-analysis";
-import { ApiError } from "../shared/api-error";
+import type { AnalyzedSegment } from "./page-analysis";
+import { ApiError } from "./api-error";
 
 export type PageProgress = { done: number; total: number; failed: number };
 

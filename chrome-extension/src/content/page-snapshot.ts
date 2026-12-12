@@ -19,7 +19,7 @@ export interface CapturedPage {
 }
 
 const paragraphs = "p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption,div,section,article,main";
-const overlays = "[data-voca-tooltip], [data-voca-quick-add], [data-voca-glosses]";
+const overlays = "[data-voca-tooltip], [data-voca-quick-add], [data-voca-glosses], [data-voca-progress]";
 
 // Keep the existing marker protocol. DOM position data stays in this tab.
 export function serializePage(id: string, positions: Map<number, BlockPosition>): string {
@@ -43,7 +43,7 @@ export function capturePage(root: HTMLElement | undefined, excluded: string): Ca
   let total = 0;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
     if (!(node instanceof Element)) return NodeFilter.FILTER_ACCEPT;
-    if ((node.matches(excluded) && !node.matches("a")) || node.matches(overlays)) return NodeFilter.FILTER_REJECT;
+    if (node.matches(excluded) || node.matches(overlays)) return NodeFilter.FILTER_REJECT;
     const style = getComputedStyle(node);
     if (style.display === "none" || style.visibility === "hidden") return NodeFilter.FILTER_REJECT;
     return node.tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;

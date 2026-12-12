@@ -22,11 +22,43 @@ final class ReadingPage {
     static final int MAX_BATCH_BLOCKS = 32;
     private static final int MAX_HTML_BYTES = 8 * 1024 * 1024;
     private static final int MAX_TEXT_LENGTH = 100_000;
-    private static final int MAX_BATCHES = 128;
+    static final int MAX_BATCHES = 128;
     private static final Pattern GROUP_ID = Pattern.compile("[0-9]{1,6}");
-    private static final Pattern SENTENCE_END = Pattern.compile("[.!?。！？；](?:\\s|$)");
+    private static final Pattern SENTENCE_END = Pattern.compile("[.!?][”’\"']?(?:\\s|$)|[。！？；]");
+    private static final int TARGET_BLOCK_LENGTH = 450;
+    private static final Pattern REVIEW_WORD = Pattern.compile("\\b[a-z]+\\b|\\p{IsHan}");
 
     record Segment(int groupId, int start, PageAnalysisService.Block block) {}
+
+    // One small follow-up for the whole page. Only examine gaps in successful results,
+    // never retry failed provider requests or ask for an already annotated span again.
+    static final class CoverageReview {
+        private final List<Segment> gaps = new ArrayList<>();
+        private int remaining = 1_200;
+
+        void collect(int group, int offset, String text, List<PageAnalysisService.Term> terms) {
+            int cursor = 0;
+            for (var term : terms) {
+                consider(group, offset, text, cursor, term.start());
+                cursor = term.end();
+            }
+            consider(group, offset, text, cursor, text.length());
+        }
+
+        private void consider(int group, int offset, String text, int from, int to) {
+            if (to - from < 8 || gaps.size() >= MAX_BATCH_BLOCKS || remaining < 8) return;
+            while (from < to && !Character.isLetterOrDigit(text.codePointAt(from))) from++;
+            String fragment = text.substring(from, to).stripTrailing();
+            if (fragment.length() > remaining || REVIEW_WORD.matcher(fragment).results()
+                    .map(match -> match.group()).distinct().limit(8).count() < 8) return;
+            gaps.add(new Segment(group, offset + from, new PageAnalysisService.Block(gaps.size(), fragment)));
+            remaining -= fragment.length();
+        }
+
+        List<Segment> batch() {
+            return List.copyOf(gaps);
+        }
+    }
 
     private ReadingPage() {}
 
@@ -92,12 +124,21 @@ final class ReadingPage {
         int start = 0;
         while (start < text.length()) {
             int end = Math.min(start + MAX_BLOCK_LENGTH, text.length());
-            if (end < text.length()) {
+            // Give long paragraphs several ids in the same request so the per-block term
+            // limit doesn't cause the end of an article to go unanalysed.
+            if (end - start > TARGET_BLOCK_LENGTH) {
                 String window = text.substring(start, end);
-                int boundary = window.lastIndexOf(' ') + 1;
+                int boundary = 0;
                 var sentences = SENTENCE_END.matcher(window);
-                while (sentences.find()) boundary = sentences.end();
-                if (boundary > MAX_BLOCK_LENGTH / 2) end = start + boundary;
+                while (sentences.find()) {
+                    if (sentences.end() > TARGET_BLOCK_LENGTH && boundary >= TARGET_BLOCK_LENGTH / 2) break;
+                    boundary = sentences.end();
+                    if (boundary >= TARGET_BLOCK_LENGTH) break;
+                }
+                if (boundary >= TARGET_BLOCK_LENGTH / 2) end = start + boundary;
+                else if (end < text.length() && window.lastIndexOf(' ') >= MAX_BLOCK_LENGTH / 2) {
+                    end = start + window.lastIndexOf(' ') + 1;
+                }
                 if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
             }
             String remaining = text.substring(start, end);

@@ -78,6 +78,7 @@ public class PageAnalysisController {
         int submitted = 0;
         int finished = 0;
         int succeeded = 0;
+        var review = new ReadingPage.CoverageReview();
         ApiException failure = null;
         try {
             send(emitter, "progress", Map.of("done", 0, "total", total));
@@ -100,6 +101,17 @@ public class PageAnalysisController {
                 try {
                     var blocks = future.get();
                     succeeded++;
+                    if (failure == null && finished <= batches.size() && batches.size() < ReadingPage.MAX_BATCHES) {
+                        for (var block : blocks) review.collect(block.id(), block.start(), block.text(), block.terms());
+                        if (finished == batches.size()) {
+                            var gaps = review.batch();
+                            if (!gaps.isEmpty() && !Thread.currentThread().isInterrupted()) {
+                                total++;
+                                submitted++;
+                                completed.submit(() -> analyzeBatch(context, gaps));
+                            }
+                        }
+                    }
                     send(emitter, "batch", Map.of("done", finished, "total", total,
                             "failed", finished - succeeded, "blocks", blocks));
                 } catch (ExecutionException error) {

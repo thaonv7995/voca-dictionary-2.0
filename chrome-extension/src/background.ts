@@ -1,13 +1,14 @@
+import { startAnalysis, stopAnalysis, stopAllAnalyses } from "./analysis";
 import {
   ADD_MENU, AI_READING_MENU, AI_READING_TITLE, LOCAL_READING_TITLE, PANEL_PATH, POPUP_PATH, READING_MENU, RECENT_KEY,
-  SERVER_KEY, SESSION_KEY, captureKey, readingIntentKey, sendToReadingTabs,
-  type Access, type BackgroundRequest, type Capture, type Connection, type ReadingCardAction, type ReadingIntent,
+  SERVER_KEY, SESSION_KEY, captureKey, sendToReadingTabs,
+  type Access, type BackgroundRequest, type Capture, type Connection, type ReadingCardAction,
   type Reply, type SelectionCapture, type SessionView,
 } from "./shared/messages";
 import { LEVEL_LABELS, MAX_MEANING_LENGTH, MAX_TERM_LENGTH, tidyTerm, toReadingCard, type Card, type RecentCard } from "./shared/model";
-import { ApiError, authenticatedRequest, cardUrl, DEFAULT_ORIGIN, serverRequest } from "./shared/server";
+import { ApiError, authenticatedRequest, cardUrl, DEFAULT_ORIGIN, friendlyError, serverRequest } from "./shared/server";
 import { normalizeServerOrigin, serverPermission } from "./shared/server-origin";
-import { applyReading, connectReading } from "./shared/reading-tab";
+import { applyReading, connectReading, sendReading } from "./shared/reading-tab";
 
 interface AuthResult {
   accessToken: string;
@@ -17,7 +18,6 @@ interface AuthResult {
 
 type Session = AuthResult & { id: string; origin: string };
 type StoredRecent = { sessionId: string; cards: RecentCard[] };
-type WindowIntent = Capture | ReadingIntent;
 
 const webPages = ["http://*/*", "https://*/*"];
 const sessionStorage = chrome.storage.session;
@@ -61,6 +61,7 @@ function sessionExpired(): ApiError {
 }
 
 async function clearSession(): Promise<void> {
+  stopAllAnalyses();
   await sessionStorage.remove([SESSION_KEY, RECENT_KEY]);
   await sendToReadingTabs({ kind: "reading:disable" });
 }
@@ -102,13 +103,15 @@ async function setServer(input: string, previous: string, session: Session | und
 }
 
 async function handleRequest(message: BackgroundRequest): Promise<unknown> {
-  if (message.kind === "panel:open" || message.kind === "panel:analyze") {
+  if (message.kind === "reading:analyze") {
+    const { sessionId, tabId, pageUrl } = message;
+    return startAnalysis(tabId, pageUrl, { sessionId, access: accessFor(sessionId), ensureSession });
+  }
+  if (message.kind === "reading:stop") return stopAnalysis(message.tabId, message.job);
+  if (message.kind === "panel:open") {
     const { windowId } = message;
     // Start opening inside the toolbar click. The panel can then outlive the popup.
     await chrome.sidePanel.open({ windowId });
-    if (message.kind === "panel:analyze") {
-      return queueReading(windowId, message.tabId, "ai", message.pageUrl);
-    }
     if (message.draft) {
       const capture: Capture = { ...message.draft, id: crypto.randomUUID(), createdAt: Date.now() };
       await windowTask(() => sessionStorage.set({ [captureKey(windowId)]: capture }));
@@ -117,6 +120,7 @@ async function handleRequest(message: BackgroundRequest): Promise<unknown> {
   }
   if (message.kind === "reading:scan") {
     const { tabId, sessionId } = message;
+    stopAnalysis(tabId);
     await connectReading(tabId, "scan");
     const { cards } = await authenticatedRequest<{ cards: Card[] }>(accessFor(sessionId), "/api/cards", {
       signal: AbortSignal.timeout(15_000),
@@ -135,10 +139,10 @@ async function handleRequest(message: BackgroundRequest): Promise<unknown> {
       session: session?.origin === origin ? { id: session.id, user: session.user } : null,
     } satisfies Connection;
   }
-  if (message.kind === "capture:clear" || message.kind === "reading:clear-intent") {
-    const key = message.kind === "capture:clear" ? captureKey(message.windowId) : readingIntentKey(message.windowId);
+  if (message.kind === "capture:clear") {
+    const key = captureKey(message.windowId);
     return windowTask(async () => {
-      if ((await read<WindowIntent>(key))?.id === message.id) await sessionStorage.remove(key);
+      if ((await read<Capture>(key))?.id === message.id) await sessionStorage.remove(key);
     });
   }
 
@@ -240,10 +244,13 @@ async function readingCardAction(message: ReadingCardAction): Promise<RecentCard
       throw new ApiError(400, "INVALID_CARD", "Hãy mở Voca để kiểm tra từ và nghĩa trước khi lưu.");
     }
     const initialLevel = message.kind === "card:save-mastered" ? "mastered" : "new";
+    const pronunciation = !ai && typeof message.pronunciation === "string" && message.pronunciation.length <= 240
+      ? message.pronunciation.trim() || undefined : undefined;
     card = await authenticatedRequest<Card>(access, ai ? "/api/cards/create" : "/api/cards", {
       method: "POST", signal,
       body: JSON.stringify(ai ? { word, language: message.language, preserveWord: true }
-        : { word, language: message.language, meaningVi, level: initialLevel }),
+        : { word, language: message.language, meaningVi, level: initialLevel,
+            pronunciation, ipa: message.language === "en" ? pronunciation : undefined }),
     });
     const { id, slug, language, level } = card;
     await handleRequest({ kind: "recent", sessionId, card: { id, slug, language, level, word: card.word } });
@@ -261,9 +268,14 @@ async function readingCardAction(message: ReadingCardAction): Promise<RecentCard
   return { id, slug, language, level, word };
 }
 
-chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapture | ReadingCardAction, sender, respond: (reply: Reply<unknown>) => void) => {
+chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapture | ReadingCardAction | { kind: "reading:cancel"; job: string }, sender, respond: (reply: Reply<unknown>) => void) => {
   if (sender.id !== chrome.runtime.id) return;
   const fromReading = sender.tab && sender.frameId === 0 && /^https?:\/\//u.test(sender.url ?? "");
+  if (message.kind === "reading:cancel") {
+    if (fromReading && sender.tab?.id !== undefined) stopAnalysis(sender.tab.id, message.job);
+    respond({ ok: true, data: undefined });
+    return;
+  }
   if (message.kind === "capture:selection") {
     if (!fromReading || !sender.tab || typeof message.text !== "string") return;
     const text = tidyTerm(message.text.slice(0, 1_000));
@@ -332,23 +344,36 @@ chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
 });
 
-function queueReading(windowId: number, tabId: number, mode: ReadingIntent["mode"], pageUrl?: string) {
-  const intent: ReadingIntent = { id: crypto.randomUUID(), createdAt: Date.now(), tabId, mode, pageUrl };
-  return windowTask(() => sessionStorage.set({ [readingIntentKey(windowId)]: intent }));
-}
-
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (tab?.id === undefined || (info.menuItemId !== ADD_MENU && info.menuItemId !== READING_MENU && info.menuItemId !== AI_READING_MENU)) return;
-  // Chrome requires sidePanel.open to run directly in the context menu gesture.
-  void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+  if (tab?.id === undefined) return;
   if (info.menuItemId === ADD_MENU) {
+    void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
     void captureSelection(tab.windowId, tidyTerm(info.selectionText ?? "").slice(0, 1_000));
-  } else {
-    const ai = info.menuItemId === AI_READING_MENU;
-    void queueReading(tab.windowId, tab.id, ai ? "ai" : "scan", ai ? info.pageUrl : undefined);
+    return;
   }
+  if (info.menuItemId !== READING_MENU && info.menuItemId !== AI_READING_MENU) return;
+  const tabId = tab.id;
+  const pageUrl = info.pageUrl ?? tab.url;
+  if (!pageUrl) return;
+  const ai = info.menuItemId === AI_READING_MENU;
+  void readSession().then(async session => {
+    if (!session) throw sessionExpired();
+    if (ai) await handleRequest({ kind: "reading:analyze", tabId, sessionId: session.id, pageUrl });
+    else await handleRequest({ kind: "reading:scan", tabId, sessionId: session.id });
+  }).catch(async error => {
+    const job = crypto.randomUUID();
+    await connectReading(tabId, ai ? "ai" : "scan");
+    const ready = await sendReading(tabId, { kind: "reading:begin", job, url: pageUrl });
+    if (ready?.analysisId === job) {
+      await sendReading(tabId, { kind: "reading:finish", job, error: friendlyError(error) });
+    }
+  }).catch(() => {});
 });
 
-chrome.windows.onRemoved.addListener((windowId) => {
-  void windowTask(() => sessionStorage.remove([captureKey(windowId), readingIntentKey(windowId)]));
+chrome.tabs.onRemoved.addListener(tabId => stopAnalysis(tabId));
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status === "loading" || change.url) stopAnalysis(tabId);
+});
+chrome.windows.onRemoved.addListener(windowId => {
+  void windowTask(() => sessionStorage.remove(captureKey(windowId)));
 });

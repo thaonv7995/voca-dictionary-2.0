@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createMatcher } from "../src/content/matcher";
+import { combineMatches, createMatcher } from "../src/content/matcher";
 import type { ReadingCard } from "../src/shared/model";
 
 const card = (word: string, language: ReadingCard["language"] = "en"): ReadingCard => ({
@@ -10,6 +10,27 @@ const card = (word: string, language: ReadingCard["language"] = "en"): ReadingCa
 function hits(text: string, words: ReadingCard[]) {
   return createMatcher(words)(text).map(({ start, end }) => text.slice(start, end));
 }
+
+test("AI mode also shows saved phrases that were skipped by the model", () => {
+  const text = "They set up the banquet and greet guests";
+  const ai = { start: 5, end: 23, card: card("set up the banquet"), term: { surface: "set up the banquet" } };
+  const saved = createMatcher([card("set up"), card("greet guests")])(text);
+  assert.deepEqual(combineMatches([ai], saved).map(m => text.slice(m.start, m.end)),
+    ["set up the banquet", "greet guests"]);
+});
+
+test("keeps the full saved expression when an AI suggestion only covers one word", () => {
+  const text = "on good terms";
+  const partial = { start: 8, end: 13, card: card("terms") };
+  const saved = createMatcher([card(text)])(text);
+  assert.deepEqual(combineMatches([partial], saved), saved);
+});
+
+test("prefers the contextual gloss on identical spans", () => {
+  const saved = createMatcher([card("welcome guests")])("welcome guests");
+  const contextual = { ...saved[0], term: { surface: "welcome guests" } };
+  assert.deepEqual(combineMatches([contextual], saved), [contextual]);
+});
 
 test("matches the longest phrase as a single range", () => {
   assert.deepEqual(hits("I LOOK forward to that look.", [

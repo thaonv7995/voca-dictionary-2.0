@@ -9,6 +9,9 @@ export interface PageTerm {
   level: Level | null;
   meaningVi: string;
   context: string;
+  ipa?: string | null;
+  lemmaIpa?: string | null;
+  pronunciation?: string | null;
 }
 
 export interface AnalyzedSegment {

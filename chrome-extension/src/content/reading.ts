@@ -1,37 +1,37 @@
 import type { ReadingRequest, ReadingStatus } from "../shared/messages";
 import type { AnalyzedSegment, PageSnapshot, PageTerm } from "../shared/page-analysis";
 import { LEVEL_LABELS, guessLanguage, termKey, type Level, type ReadingCard } from "../shared/model";
-import { createMatcher, type Match } from "./matcher";
+import { combineMatches, createMatcher, type Match } from "./matcher";
+import { createPageProgress } from "./page-progress";
 import { createQuickAdd } from "./quick-add";
-import { capturePage, type CapturedPage } from "./page-snapshot";
+import { capturePage, type BlockPosition, type CapturedPage } from "./page-snapshot";
 import { createReadingTooltip, type TooltipEntry, type TooltipTarget } from "./reading-tooltip";
+import { readingPronunciation, recordAnalysis, repeatedPhrases, usefulTerm } from "./reading-terms";
 import { createReadingGlosses } from "./reading-glosses";
 
 const isVnExpress = /^(?:[^.]+\.)*vnexpress\.net$/u.test(location.hostname);
 const excluded = [
   "head", "script", "style", "noscript", "iframe", "svg", "math", "canvas", "video", "audio",
-  "a", "button", "input", "select", "textarea", "label", "option", "pre", "code", "kbd", "ruby",
-  "h1", "nav", "footer", "aside", "dialog",
+  "button", "input", "select", "textarea", "label", "option", "pre", "code", "kbd", "ruby",
+  "nav", "footer", "aside", "dialog",
   "[role=button]", "[role=link]", "[role=textbox]", "[role=menu]", "[role=navigation]", "[role=banner]", "[role=contentinfo]",
   "[contenteditable]:not([contenteditable=false])", "[hidden]", "[aria-hidden=true]",
-  "[data-voca-tooltip]", "[data-voca-quick-add]", "[data-voca-glosses]",
-  ...(isVnExpress ? [".main_fck_detail > .author", ".block_tag_detail"] : []),
+  "[data-voca-tooltip]", "[data-voca-quick-add]", "[data-voca-glosses]", "[data-voca-progress]",
+  ...(isVnExpress ? [".author", ".block_tag_detail", ".header-content", ".social", ".box-tinlienquan", ".box-comment", ".box-category", ".box-related", ".item-news", ".date", ".breadcrumb"] : []),
 ].join(",");
-
-const functionWords = new Set("a an the and or but as at by for from in into of on so than that to up with if is are was were it its he she we you they who which this these those be been being do does did has have had".split(" "));
 
 type ReadingMatch = Match & { term?: PageTerm; continuation?: boolean };
 type AnalyzedText = { text: string; matches: ReadingMatch[] };
-type ActiveSnapshot = Omit<CapturedPage, "response"> & { id: string; appliedSession?: string };
-type Part = { match: ReadingMatch; range: Range; target: TooltipTarget; layer: Highlight };
+type ActiveSnapshot = Omit<CapturedPage, "response"> & { id: string; appliedSession?: string; received: AnalyzedSegment[] };
+type Part = { match: ReadingMatch; range: Range; target: TooltipTarget; layer: Highlight; entry: TooltipEntry };
 
 function readingRoot(): HTMLElement | undefined {
   const article = document.querySelector<HTMLElement>('[itemprop~="articleBody"]');
-  if (article) return article;
   if (isVnExpress) {
-    const story = document.querySelector<HTMLElement>(".main_fck_detail, .fck_detail");
-    if (story) return story;
+    const story = article ?? document.querySelector<HTMLElement>(".main_fck_detail, .fck_detail");
+    if (story) return story.closest<HTMLElement>(".sidebar-1") ?? story.closest<HTMLElement>("article") ?? story;
   }
+  if (article) return article;
   const main = document.querySelector<HTMLElement>("main, [role=main]") ?? document.body;
   const stories = main?.querySelectorAll<HTMLElement>("article");
   return stories?.length === 1 ? stories[0] : main ?? undefined;
@@ -39,12 +39,6 @@ function readingRoot(): HTMLElement | undefined {
 
 function cardKey(language: string, word: string): string {
   return language + ":" + termKey(word);
-}
-
-function usefulTerm(term: PageTerm): boolean {
-  if (term.language !== "en") return true;
-  const words = term.surface.toLowerCase().match(/[\p{L}\p{N}]+(?:['’‑-][\p{L}\p{N}]+)*/gu) ?? [];
-  return words.length <= 6 && words.some((word) => !functionWords.has(word) && /\p{L}/u.test(word));
 }
 
 function install(): void {
@@ -58,6 +52,8 @@ function install(): void {
   let snapshot: ActiveSnapshot | undefined;
   let matcher = createMatcher([]);
   let analyzedText = new Map<Text, AnalyzedText>();
+  let inlineGroups = new Map<number, BlockPosition>();
+  let savedAcrossNodes = new Map<Text, AnalyzedText>();
   let savedByWord = new Map<string, ReadingCard>();
   let frame: number | undefined;
   const pending = new Set<Text>();
@@ -66,14 +62,13 @@ function install(): void {
     [...Object.keys(LEVEL_LABELS) as Level[], "unsaved" as const].map((level) => [level, new Highlight()]),
   );
   const setQuickAddSession = createQuickAdd((text) => savedByWord.get(cardKey(guessLanguage(text), text)));
+  const progress = createPageProgress();
   const tooltip = createReadingTooltip();
   const glosses = createReadingGlosses(function* () {
     for (const parts of annotations.values()) {
       for (const part of parts) {
-        if (!part.match.continuation) {
-          const entry = part.target.read();
-          if (entry) yield { range: part.range, meaning: entry.meaningVi };
-        }
+        const { entry } = part;
+        yield { range: part.range, group: part.match.term ?? part, meaning: entry.meaningVi, level: entry.level ?? "unsaved" };
       }
     }
   });
@@ -84,11 +79,13 @@ function install(): void {
     const { card, term } = match;
     const saved = (term && savedByWord.get(cardKey(term.language, term.surface)))
       ?? savedByWord.get(cardKey(card.language, card.word));
+    const word = term?.surface ?? text;
+    const lemma = term?.lemma ?? card.word;
     return {
-      word: term?.surface ?? text, lemma: term?.lemma ?? card.word, language: card.language,
+      word, lemma, language: card.language, ...readingPronunciation(word, lemma, saved, term),
       level: saved?.level ?? (term ? term.level : card.level),
       meaningVi: (term?.meaningVi || (saved ?? card).meaningVi || "").trim(),
-      context: term?.context, slug: saved?.slug, pronunciation: saved?.pronunciation, example: saved?.example,
+      context: term?.context, slug: saved?.slug, example: saved?.example,
     };
   }
 
@@ -112,7 +109,11 @@ function install(): void {
 
   function addParts(node: Text) {
     const analyzed = analyzedText.get(node);
-    const matches = ai ? (analyzed?.text === node.data ? analyzed.matches : []) : matcher(node.data);
+    const joined = savedAcrossNodes.get(node);
+    const matches: ReadingMatch[] = combineMatches(
+      ai && analyzed?.text === node.data ? analyzed.matches : [],
+      [...(joined?.text === node.data ? joined.matches : []), ...matcher(node.data)],
+    );
     const activeSessionId = sessionId;
     if (!activeSessionId || !matches.length) return;
 
@@ -122,11 +123,12 @@ function install(): void {
       const range = document.createRange();
       range.setStart(node, match.start);
       range.setEnd(node, match.end);
-      const layer = layers.get(entryFor(match, text).level ?? "unsaved")!;
-      const part: Part = { match, range, layer, target: {
+      const entry = entryFor(match, text);
+      const layer = layers.get(entry.level ?? "unsaved")!;
+      const part: Part = { match, range, layer, entry, target: {
         sessionId: activeSessionId,
         read: () => highlights && annotations.get(node)?.includes(part) && root?.contains(node)
-          ? entryFor(match, text) : undefined,
+          ? part.entry : undefined,
         bounds: () => {
           if (annotations.get(node)?.includes(part)) {
             return [...range.getClientRects()].find((rect) => rect.bottom > 0 && rect.top < innerHeight);
@@ -147,6 +149,7 @@ function install(): void {
   function onMutations(records: MutationRecord[]) {
     if (root && !root.isConnected) {
       snapshot = undefined;
+      inlineGroups.clear();
       analyzedText.clear();
       scan();
       return;
@@ -180,7 +183,7 @@ function install(): void {
       }
     }
     tooltip.refresh();
-    glosses.schedule();
+    glosses.refresh();
     schedule();
   }
 
@@ -194,7 +197,7 @@ function install(): void {
         if (eligible(node)) addParts(node);
         if (performance.now() >= limit) break;
       }
-      glosses.schedule();
+      glosses.refresh();
       schedule();
     });
   }
@@ -215,6 +218,17 @@ function install(): void {
   function indexCards() {
     matcher = createMatcher(vocabulary);
     savedByWord = new Map(vocabulary.map((card) => [cardKey(card.language, card.word), card]));
+    // Keep dictionary expressions intact when the page wraps part of one in a link or bold tag.
+    const segments: AnalyzedSegment[] = [];
+    for (const [id, { text, pieces }] of inlineGroups) {
+      const terms = matcher(text).filter(hit => pieces.some(piece => piece.start > hit.start && piece.start < hit.end))
+        .map(({ start, end, card }) => ({
+          start, end, surface: text.slice(start, end), lemma: card.word, language: card.language,
+          meaningVi: card.meaningVi ?? "", level: card.level, context: "",
+        }));
+      if (terms.length) segments.push({ id, start: 0, text, terms });
+    }
+    savedAcrossNodes = alignPage({ root, positions: inlineGroups }, segments);
   }
 
   function updateVisibility() {
@@ -224,20 +238,16 @@ function install(): void {
       if (visible) CSS.highlights.set(name, layer);
       else if (CSS.highlights.get(name) === layer) CSS.highlights.delete(name);
     }
-    glosses.show(visible && meanings);
+    glosses.show(visible, meanings);
     tooltip.refresh();
   }
 
   function scan() {
     restore();
-    indexCards();
     root = readingRoot();
+    indexCards();
     if (!root) return;
-    if (ai) {
-      for (const node of analyzedText.keys()) enqueue(node);
-    } else {
-      enqueue(root);
-    }
+    enqueue(root);
     observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
     resizeObserver.observe(root);
     if (document.body && document.body !== root) resizeObserver.observe(document.body);
@@ -245,7 +255,7 @@ function install(): void {
     schedule();
   }
 
-  function alignPage(captured: ActiveSnapshot, blocks: AnalyzedSegment[]): Map<Text, AnalyzedText> {
+  function alignPage(captured: Pick<CapturedPage, "root" | "positions">, blocks: AnalyzedSegment[]): Map<Text, AnalyzedText> {
     const byNode = new Map<Text, AnalyzedText>();
     for (const block of blocks) {
       const position = captured.positions.get(block.id);
@@ -254,7 +264,7 @@ function install(): void {
         || position.text.slice(block.start, block.start + text.length) !== text) continue;
       for (const term of block.terms) {
         if (!Number.isInteger(term.start) || !Number.isInteger(term.end) || term.start < 0 || term.end <= term.start
-          || term.end > text.length || text.slice(term.start, term.end) !== term.surface || !usefulTerm(term)) continue;
+          || term.end > text.length || text.slice(term.start, term.end) !== term.surface || (!term.level && !usefulTerm(term))) continue;
         const from = block.start + term.start;
         const to = block.start + term.end;
         const pieces = position.pieces.filter((piece) => from < piece.start + piece.text.length && to > piece.start);
@@ -313,14 +323,15 @@ function install(): void {
     if (event.target instanceof Element && event.target.closest("[data-voca-tooltip]")) return;
     if (event.buttons || !window.getSelection()?.isCollapsed) return;
     const part = pointerPart(event);
+    glosses.hover(part?.match.term ?? part);
     if (part) tooltip.show(part.target, false);
     else tooltip.deferHide();
   }, { passive: true });
-  document.addEventListener("pointerout", (event) => { if (!event.relatedTarget) tooltip.deferHide(); }, { passive: true });
+  document.addEventListener("pointerout", (event) => { if (!event.relatedTarget) { glosses.hover(); tooltip.deferHide(); } }, { passive: true });
   document.addEventListener("click", (event) => {
     if (!event.isTrusted || !window.getSelection()?.isCollapsed) return;
     const part = pointerPart(event);
-    if (part) tooltip.show(part.target, true);
+    if (part && !(event.target instanceof Element && event.target.closest("a"))) tooltip.show(part.target, true);
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.defaultPrevented || !event.isTrusted
@@ -336,22 +347,37 @@ function install(): void {
   chrome.runtime.onMessage.addListener((message: ReadingRequest, sender, respond: (status: ReadingStatus | PageSnapshot | null) => void) => {
     if (sender.id !== chrome.runtime.id || !message.kind?.startsWith("reading:")) return;
     switch (message.kind) {
+      case "reading:begin":
+        if (message.url === location.href) progress.start(message.job);
+        break;
+      case "reading:progress":
+        if (progress.id() === message.job) progress.update(message.done, message.total, message.failed);
+        break;
+      case "reading:finish":
+        if (progress.id() === message.job) progress.finish(message.error, message.stopped);
+        break;
       case "reading:snapshot": {
         if (message.expectedUrl && location.href !== message.expectedUrl) {
           respond({ error: "page-changed" });
           return;
         }
         const { response, ...captured } = capturePage(readingRoot(), excluded);
-        snapshot = "id" in response ? { ...captured, id: response.id } : undefined;
+        snapshot = "id" in response ? { ...captured, id: response.id, received: [] } : undefined;
         respond(response);
         return;
       }
       case "reading:ai-end":
-        if (snapshot?.id === message.snapshotId) snapshot = undefined;
+        if (snapshot?.id === message.snapshotId) {
+          if (ai && sessionId && snapshot.appliedSession === sessionId && snapshot.root === root && snapshot.url === location.href) {
+            const extra = repeatedPhrases(snapshot.received);
+            if (extra.length) appendBatch(alignPage(snapshot, extra));
+          }
+          snapshot = undefined;
+        }
         respond(null);
         return;
       case "reading:ai-apply":
-        if (!snapshot || snapshot.id !== message.snapshotId || snapshot.url !== location.href
+        if (progress.id() !== message.job || !snapshot || snapshot.id !== message.snapshotId || snapshot.url !== location.href
           || !snapshot.root?.isConnected || snapshot.root !== readingRoot()) {
           respond(null);
           return;
@@ -361,6 +387,7 @@ function install(): void {
             respond(null);
             return;
           }
+          recordAnalysis(snapshot.received, message.blocks);
           appendBatch(alignPage(snapshot, message.blocks));
           break;
         }
@@ -369,6 +396,8 @@ function install(): void {
           return;
         }
         snapshot.appliedSession = message.sessionId;
+        recordAnalysis(snapshot.received, message.blocks);
+        inlineGroups = new Map([...snapshot.positions].filter(([, group]) => group.pieces.length > 1));
         analyzedText = alignPage(snapshot, message.blocks);
         ai = true;
         highlights = true;
@@ -378,6 +407,8 @@ function install(): void {
         scan();
         break;
       case "reading:enable":
+        progress.cancel();
+        inlineGroups.clear();
         ai = false;
         highlights = true;
         snapshot = undefined;
@@ -396,9 +427,18 @@ function install(): void {
           if (!ai && !existed) scan();
           else {
             indexCards();
-            for (const parts of annotations.values()) {
+            const added = !existed ? createMatcher([card]) : undefined;
+            for (const [node, parts] of annotations) {
+              if (added && (savedAcrossNodes.get(node)?.matches.some(match => match.card.word === card.word)
+                || added(node.data).some(hit => !parts.some(part =>
+                  part.range.startOffset === hit.start && part.range.endOffset === hit.end)))) {
+                removeParts(node);
+                enqueue(node);
+                continue;
+              }
               for (const part of parts) {
-                const layer = layers.get(entryFor(part.match, part.range.toString()).level ?? "unsaved")!;
+                part.entry = entryFor(part.match, part.range.toString());
+                const layer = layers.get(part.entry.level ?? "unsaved")!;
                 if (layer !== part.layer) {
                   part.layer.delete(part.range);
                   layer.add(part.range);
@@ -406,7 +446,12 @@ function install(): void {
                 }
               }
             }
-            glosses.schedule();
+            // A selected phrase may be absent from the AI response altogether.
+            if (added && root) {
+              enqueue(root);
+              schedule();
+            }
+            glosses.refresh();
             tooltip.refresh();
           }
         }
@@ -425,6 +470,7 @@ function install(): void {
         break;
       case "reading:disable":
         if (!message.sessionId || sessionId === message.sessionId) {
+          progress.cancel();
           sessionId = undefined;
           vocabulary = [];
           highlights = true;
@@ -433,6 +479,7 @@ function install(): void {
           setQuickAddSession(undefined);
           snapshot = undefined;
           ai = false;
+          inlineGroups.clear();
           analyzedText.clear();
           indexCards();
           restore();
@@ -443,9 +490,9 @@ function install(): void {
     for (const parts of annotations.values()) {
       for (const { match } of parts) if (!match.continuation) matches++;
     }
-    respond({ enabled: !!sessionId, highlights, meanings, quickAdd, matches, scanning: pending.size > 0, ai });
+    respond({ enabled: !!sessionId, highlights, meanings, quickAdd, matches, scanning: pending.size > 0, ai, analysisId: progress.id() });
     // The toolbar, side panel and inline actions can all change the same tab.
-    if (message.kind !== "reading:status" && (message.kind !== "reading:upsert" || sessionId === message.sessionId)) {
+    if (message.kind !== "reading:status" && message.kind !== "reading:progress" && (message.kind !== "reading:upsert" || sessionId === message.sessionId)) {
       void chrome.runtime.sendMessage({ kind: "reading:changed" }).catch(() => {});
     }
   });

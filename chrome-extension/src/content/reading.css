@@ -1,16 +1,22 @@
-::highlight(voca-new) { background-color: rgb(148 163 184 / 28%); }
-::highlight(voca-learning) { background-color: rgb(245 158 11 / 29%); }
-::highlight(voca-known) { background-color: rgb(59 130 246 / 24%); }
-::highlight(voca-mastered) { background-color: rgb(16 185 129 / 23%); }
-::highlight(voca-unsaved) { background-color: rgb(139 92 246 / 20%); }
+@media (forced-colors: active) {
+  ::highlight(voca-new), ::highlight(voca-learning), ::highlight(voca-known),
+  ::highlight(voca-mastered), ::highlight(voca-unsaved) { text-decoration: underline; }
+}
 
-div[data-voca-quick-add], div[data-voca-tooltip] {
+[data-voca-space] { line-height: calc(1em + 19px) !important; }
+
+div[data-voca-quick-add], div[data-voca-tooltip], div[data-voca-progress] {
   all: initial !important;
   position: fixed !important;
   z-index: 2147483647 !important;
   display: block !important;
   width: max-content !important;
   height: auto !important;
+}
+
+div[data-voca-progress] {
+  right: max(20px, env(safe-area-inset-right)) !important;
+  bottom: max(20px, env(safe-area-inset-bottom)) !important;
 }
 
 div[data-voca-glosses] {
@@ -22,3 +28,6 @@ div[data-voca-glosses] {
   overflow: clip !important;
   contain: strict !important;
 }
+
+div[data-voca-glosses="light"] { mix-blend-mode: multiply !important; }
+div[data-voca-glosses="dark"] { mix-blend-mode: screen !important; }

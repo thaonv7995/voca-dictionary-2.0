@@ -1,3 +1,4 @@
+import { HIGHLIGHT_COLORS } from "../shared/highlight-colors";
 import { LEVEL_LABELS, MAX_MEANING_LENGTH, type Language, type Level } from "../shared/model";
 import { sendAction, sendCapture } from "./quick-add";
 import { button, icon, overlay } from "./overlay";
@@ -11,6 +12,8 @@ export interface TooltipEntry {
   context?: string;
   slug?: string;
   pronunciation?: string;
+  pronunciationWord?: string;
+  lemmaPronunciation?: string;
   example?: string;
 }
 
@@ -31,15 +34,15 @@ export function createReadingTooltip() {
     strong { font-size: 14px; line-height: 1.3; font-weight: 650; margin-right: 2px; }
     .status { font-size: 11px; color: var(--subtle); margin-left: auto; padding: 0 4px; white-space: nowrap; }
     .status::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin: 0 5px 1px 0; background: var(--dot); }
-    [data-level=new] { --dot: #94a3b8; }
-    [data-level=learning] { --dot: #e59a0a; }
-    [data-level=known] { --dot: #3b82f6; }
-    [data-level=mastered] { --dot: #10b981; }
-    [data-level=unsaved] { --dot: #8b5cf6; }
     p { margin: 3px 0 0; }
-    .context, .pronunciation, .feedback { color: var(--subtle); font-size: 12px; }
+    .context, .feedback { color: var(--subtle); font-size: 12px; }
     .context { margin-top: 6px; }
-    .pronunciation { margin-top: 0; }
+    .pronunciation { margin: 2px 0 5px; font-size: 14px; line-height: 1.45; color: var(--text); }
+    .pronunciation small {
+      display: inline-block; font-size: 10px; font-weight: 650; letter-spacing: .035em;
+      color: var(--accent); background: var(--tint); border-radius: 4px; padding: 1px 5px;
+      vertical-align: 1px; margin-right: 6px;
+    }
     .levels, .actions { flex-wrap: wrap; margin: 9px -2px -2px; padding-top: 7px; border-top: 1px solid var(--line); }
     .levels button { flex: 1 0 auto; font-size: 11.5px; padding: 5px; color: var(--subtle); }
     .levels button[aria-pressed=true] { color: var(--text); background: color-mix(in srgb, var(--dot) 21%, var(--surface)); }
@@ -62,6 +65,9 @@ export function createReadingTooltip() {
 
   const pronunciation = document.createElement("p");
   pronunciation.className = "pronunciation";
+  const alphabet = document.createElement("small");
+  const transcription = document.createElement("span");
+  pronunciation.append(alphabet, transcription);
   const meaning = document.createElement("p");
   const context = document.createElement("p");
   context.className = "context";
@@ -71,7 +77,7 @@ export function createReadingTooltip() {
   levels.setAttribute("aria-label", "Cấp độ từ vựng");
   const levelButtons = Object.entries(LEVEL_LABELS).map(([value, label]) => {
     const control = button(label);
-    control.dataset.level = value;
+    control.style.setProperty("--dot", HIGHLIGHT_COLORS[value as Level].accent);
     levels.append(control);
     return { value: value as Level, control };
   });
@@ -108,10 +114,11 @@ export function createReadingTooltip() {
     target = undefined;
     pinned = false;
     busy = false;
+    for (const control of container.querySelectorAll("[aria-busy]")) control.removeAttribute("aria-busy");
   }
 
   function deferHide() {
-    if (pinned || timer !== undefined || !target) return;
+    if (busy || pinned || timer !== undefined || !target) return;
     timer = window.setTimeout(hide, 220);
   }
 
@@ -138,12 +145,14 @@ export function createReadingTooltip() {
     }
     heading.lang = entry.language;
     heading.textContent = entry.word;
-    status.dataset.level = entry.level ?? "unsaved";
+    status.style.setProperty("--dot", HIGHLIGHT_COLORS[entry.level ?? "unsaved"].accent);
     status.textContent = entry.level ? LEVEL_LABELS[entry.level] : "Chưa lưu";
     meaning.hidden = !entry.meaningVi;
     meaning.textContent = entry.meaningVi;
-    pronunciation.hidden = !pinned || !entry.pronunciation;
-    pronunciation.textContent = entry.pronunciation ?? "";
+    pronunciation.hidden = !entry.pronunciation;
+    alphabet.textContent = entry.language === "en" ? "IPA" : "Pinyin";
+    transcription.lang = entry.language === "en" ? "en-fonipa" : "zh-Latn";
+    transcription.textContent = (entry.pronunciationWord ? entry.pronunciationWord + "  " : "") + (entry.pronunciation ?? "");
     const example = pinned ? entry.context || entry.example : undefined;
     context.lang = entry.language;
     context.hidden = !example;
@@ -180,11 +189,14 @@ export function createReadingTooltip() {
 
   async function perform(
     run: (active: TooltipTarget, entry: TooltipEntry) => Promise<void>,
+    trigger?: HTMLButtonElement,
   ) {
     const active = target;
     const entry = active?.read();
     if (!active || !entry || busy) return;
+    cancelHide();
     busy = true;
+    trigger?.setAttribute("aria-busy", "true");
     feedback.textContent = "";
     refresh();
     try {
@@ -193,6 +205,7 @@ export function createReadingTooltip() {
       if (active !== target) return;
       feedback.textContent = error instanceof Error ? error.message : "Thao tác chưa hoàn tất. Hãy thử lại.";
     } finally {
+      trigger?.removeAttribute("aria-busy");
       if (active === target) {
         busy = false;
         refresh();
@@ -217,9 +230,9 @@ export function createReadingTooltip() {
         return;
       }
       const kind = action === "mastered" ? "card:save-mastered" : "card:save";
-      await sendAction({ kind, sessionId: active.sessionId, word, meaningVi, language });
+      await sendAction({ kind, sessionId: active.sessionId, word, meaningVi, language, pronunciation: entry.lemmaPronunciation });
       if (active === target) feedback.textContent = "Đã lưu";
-    });
+    }, event.currentTarget as HTMLButtonElement);
   }
   save.addEventListener("click", (event) => saveEntry(event, "new"));
   saveMastered.addEventListener("click", (event) => saveEntry(event, "mastered"));
@@ -243,7 +256,7 @@ export function createReadingTooltip() {
       if (!event.isTrusted || target?.read()?.level === value) return;
       void perform(async ({ sessionId }, { slug }) => {
         if (slug) await sendAction({ kind: "card:level", sessionId, slug, level: value });
-      });
+      }, control);
     });
   }
   document.addEventListener("keydown", (event) => {

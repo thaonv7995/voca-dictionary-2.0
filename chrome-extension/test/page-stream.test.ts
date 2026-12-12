@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readPageResults, type PageProgress } from "../src/panel/page-stream";
+import { readPageResults, type PageProgress } from "../src/shared/page-stream";
 import { serializePage } from "../src/content/page-snapshot";
 import { ApiError } from "../src/shared/api-error";
 

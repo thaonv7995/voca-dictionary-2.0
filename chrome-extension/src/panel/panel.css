@@ -11,7 +11,7 @@
   --accent: #076b54;
   --on-accent: #fff;
   --tint: #eaf7f2;
-  --ai: #7456b6;
+  --ai: #1782ad;
   --error: #ac3138;
   --error-bg: #fff0ef;
   --switch: #939aa6;
@@ -29,7 +29,7 @@
     --accent: #7be0bd;
     --on-accent: #082e22;
     --tint: #1b3d34;
-    --ai: #c4a9ff;
+    --ai: #89d5fa;
     --error: #ffb0ac;
     --error-bg: #47282a;
     --switch: #737780;
@@ -49,7 +49,7 @@ a:focus-visible, summary:focus-visible, button:focus-visible, input:focus-visibl
 textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 svg { flex-shrink: 0; stroke-width: 1.8; }
 .masthead, .toolbar, .brand, .icon-button, .server-actions, .primary, .text-button, .account,
-.term, .editor-actions, .notice, .web-link, .command, .setting, .progress > div,
+.term, .editor-actions, .notice, .web-link, .command, .setting,
 .reading-header, .read-state, .legend, .legend li, summary:not([hidden]), .recent a {
   display: flex;
   align-items: center;
@@ -151,16 +151,8 @@ input::placeholder, textarea::placeholder { color: var(--subtle); }
 .setting input:checked::before { transform: translateX(12px); background: var(--on-accent); }
 .legend { flex-wrap: wrap; gap: 5px 12px; padding: 6px 3px 10px; color: var(--subtle); font-size: 11px; }
 .legend li { gap: 4px; }
-.legend i { background: #94a3b8; }
-.legend i[data-level="learning"] { background: #e59a0a; }
-.legend i[data-level="known"] { background: #3b82f6; }
-.legend i[data-level="mastered"] { background: #10b981; }
-.legend i[data-level="unsaved"] { background: #8b5cf6; }
+.legend i { width: 11px; height: 8px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 8%); }
 .reading-header ~ .commands, .recent { border-top: 1px solid var(--border); margin-top: 4px; }
-.progress { padding: 8px 3px; color: var(--ai); }
-.progress > div { gap: 8px; }
-.progress button { margin-left: auto; }
-progress { width: 100%; height: 4px; accent-color: var(--ai); }
 .spin { animation: rotate 1s linear infinite; }
 @keyframes rotate { to { transform: rotate(360deg); } }
 .recent { padding-top: 4px; font-size: 12px; }

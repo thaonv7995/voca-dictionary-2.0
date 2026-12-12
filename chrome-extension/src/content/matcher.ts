@@ -61,3 +61,16 @@ export function createMatcher(cards: ReadingCard[]): (text: string) => Match[] {
     return matches;
   };
 }
+
+/** Keep complete expressions. Prefer the contextual AI gloss on identical spans. */
+export function combineMatches<T extends Match & { term?: { surface: string } }>(context: T[], saved: Match[]): (T | Match)[] {
+  if (!context.length && !saved.some(match => "term" in match)) return saved;
+  if (!saved.length) return context;
+  const size = (m: T | Match) => "term" in m && m.term ? m.term.surface.length : m.end - m.start;
+  const ranked = [...context, ...saved].sort((a, b) => size(b) - size(a));
+  const result: (T | Match)[] = [];
+  for (const candidate of ranked) {
+    if (result.every(m => m.end <= candidate.start || candidate.end <= m.start)) result.push(candidate);
+  }
+  return result.sort((a, b) => a.start - b.start);
+}

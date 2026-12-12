@@ -5,17 +5,17 @@ import {
   LoaderCircle, LogOut, MousePointer2, PanelRightOpen, Plus, RefreshCw, Settings, Sparkles, X,
 } from "lucide-react";
 import {
-  POPUP_PATH, RECENT_KEY, captureKey, readingIntentKey,
-  type Capture, type ReadingIntent, type ReadingRequest, type ReadingStatus, type SessionView,
+  POPUP_PATH, RECENT_KEY, captureKey,
+  type Capture, type ReadingRequest, type ReadingStatus, type SessionView,
 } from "../shared/messages";
 import {
   LEVEL_LABELS, MAX_MEANING_LENGTH, MAX_TERM_LENGTH, guessLanguage, termKey, tidyTerm,
-  type Card, type Language, type RecentCard,
+  type Card, type Language, type Level, type RecentCard,
 } from "../shared/model";
+import { HIGHLIGHT_COLORS } from "../shared/highlight-colors";
 import { ApiError, DEFAULT_ORIGIN, cardUrl, friendlyError } from "../shared/server";
 import { normalizeServerOrigin, serverPermission } from "../shared/server-origin";
-import { analyzeReading, background, loadCards } from "./client";
-import type { PageProgress } from "./page-stream";
+import { background, loadCards } from "./client";
 import { sendReading } from "../shared/reading-tab";
 import { useActiveTab, useConnection, useSessionValue, useWindowId } from "./hooks";
 import "./panel.css";
@@ -138,18 +138,13 @@ function LoginForm({ hasDraft, origin, openSettings }: { hasDraft: boolean; orig
 
 function ReadingPanel({ session, windowId }: { session: SessionView; windowId: number | undefined }) {
   const tab = useActiveTab(windowId);
-  const intent = useSessionValue<ReadingIntent>(isPopup || windowId === undefined ? undefined : readingIntentKey(windowId));
   const [report, setReport] = useState<{ tabId: number; status: ReadingStatus }>();
   const [busyTab, setBusyTab] = useState<number>();
   const [error, setError] = useState<{ tabId: number; message: string }>();
-  const [progress, setProgress] = useState<PageProgress>();
-  const analysis = useRef<AbortController | undefined>(undefined);
   const busy = useRef(false);
-  const handledIntent = useRef<string | undefined>(undefined);
   const tabId = tab?.id;
   const status = report && report.tabId === tabId ? report.status : idleReading;
 
-  useEffect(() => () => analysis.current?.abort(), []);
 
   useEffect(() => {
     if (tabId === undefined) return;
@@ -183,56 +178,31 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
     busy.current = true;
     setBusyTab(target);
     setError(undefined);
-    let controller: AbortController | undefined;
     try {
       let next: ReadingStatus;
       if (change === "scan") {
         next = await background<ReadingStatus>({ kind: "reading:scan", tabId: target, sessionId: session.id });
       } else if (change === "ai") {
-        if (isPopup) {
-          if (!expectedUrl || windowId === undefined) {
-            throw new ApiError(0, "NO_TAB_ACCESS", "Hãy mở lại Voca trên trang cần đọc.");
-          }
-          await background<void>({ kind: "panel:analyze", windowId, tabId: target, pageUrl: expectedUrl });
-          window.close();
-          return;
-        }
-        controller = new AbortController();
-        analysis.current = controller;
-        setProgress({ done: 0, total: 0, failed: 0 });
-        next = await analyzeReading(target, session.id, controller.signal, setProgress, expectedUrl);
+        if (!expectedUrl) throw new ApiError(0, "NO_TAB_ACCESS", "Hãy mở lại Voca trên trang cần đọc.");
+        await background<void>({ kind: "reading:analyze", tabId: target, sessionId: session.id, pageUrl: expectedUrl });
+        window.close();
+        return;
       } else {
         next = await sendReading(target, change);
       }
       setReport({ tabId: target, status: next });
     } catch (problem) {
-      if (!controller?.signal.aborted) setError({ tabId: target, message: friendlyError(problem) });
+      setError({ tabId: target, message: friendlyError(problem) });
     } finally {
-      analysis.current = undefined;
-      setProgress(undefined);
       setBusyTab(undefined);
       busy.current = false;
     }
-  }, [session.id, windowId]);
+  }, [session.id]);
 
-  useEffect(() => {
-    if (!intent || windowId === undefined || handledIntent.current === intent.id || busyTab !== undefined) return;
-    if (Date.now() - intent.createdAt <= intentLifetime && tabId !== intent.tabId) return;
-    handledIntent.current = intent.id;
-    void background<void>({ kind: "reading:clear-intent", windowId, id: intent.id }).catch(() => {});
-    if (Date.now() - intent.createdAt > intentLifetime) return;
-    if (intent.mode === "ai" && !intent.pageUrl) {
-      setError({ tabId: intent.tabId, message: "Hãy bấm “Phân tích trang bằng AI” trên bài đang đọc." });
-      return;
-    }
-    void changeReading(intent.tabId, intent.mode ?? "scan", intent.pageUrl);
-  }, [busyTab, changeReading, intent, tabId, windowId]);
-
-  const analyzing = !!progress && busyTab === tabId;
   const disabled = tabId === undefined || busyTab !== undefined;
   const blocked = tab?.url && !/^https?:/u.test(tab.url);
   const reading = status.enabled;
-  const summary = status.scanning || (busyTab !== undefined && busyTab === tabId && !progress)
+  const summary = status.scanning || (busyTab !== undefined && busyTab === tabId)
     ? "Đang cập nhật…"
     : !status.highlights ? "Đang ẩn" : status.matches ? `${status.matches} vị trí` : "Chưa có từ khớp";
   const handle = (change: ReadingChange) => {
@@ -266,31 +236,29 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
               onChange={(event) => handle({ kind: "reading:quick-add", visible: event.target.checked })} />
           </label>
           {status.highlights && <ul className="legend" aria-label="Cấp độ từ vựng">
-            {Object.entries(LEVEL_LABELS).map(([level, label]) => <li key={level}><i data-level={level} />{label}</li>)}
-            {status.ai && <li><i data-level="unsaved" />Chưa lưu</li>}
+            {Object.entries(LEVEL_LABELS).map(([level, label]) => <li key={level}><i style={{ background: HIGHLIGHT_COLORS[level as Level].light }} />{label}</li>)}
+            {status.ai && <li><i style={{ background: HIGHLIGHT_COLORS.unsaved.light }} />Chưa lưu</li>}
           </ul>}
         </>}
         <div className="commands">
           <button type="button" className="command" disabled={disabled} onClick={() => handle("scan")}>
             {reading && !status.ai ? <RefreshCw size={16} /> : <Highlighter size={16} />}
-            <span>{!reading ? (busyTab !== undefined && !progress ? "Đang tô màu…" : "Tô màu kho từ")
+            <span>{!reading ? (busyTab !== undefined ? "Đang tô màu…" : "Tô màu kho từ")
               : status.ai ? "Chỉ tô màu kho từ" : "Quét lại kho từ"}</span>
             <ChevronRight size={15} />
           </button>
-          {progress ? <div className="progress" role="status">
-            <div><LoaderCircle size={16} className="spin" />
-              <span>{!analyzing ? "Đang phân tích tab khác" : progress.total
-                ? `Đã xử lý ${progress.done}/${progress.total} phần${progress.failed ? " · " + progress.failed + " lỗi" : ""}`
-                : "Đang phân tích trang…"}</span>
-              <button type="button" className="text-button" onClick={() => analysis.current?.abort()}>Dừng</button>
-            </div>
-            <progress aria-label="Tiến độ phân tích" max={progress.total || 1} value={progress.total ? progress.done : undefined} />
-          </div> :
+          {status.analysisId ?
+            <button type="button" className="command ai" disabled={disabled} onClick={() => {
+              if (tabId !== undefined && status.analysisId) {
+                void background({ kind: "reading:stop", tabId, job: status.analysisId })
+                  .catch(problem => setError({ tabId, message: friendlyError(problem) }));
+              }
+            }}><LoaderCircle size={16} className="spin" /><span>Dừng phân tích</span></button> :
             <button type="button" className="command ai" disabled={disabled} onClick={() => handle("ai")}>
               <Sparkles size={16} /><span>{status.ai ? "Phân tích lại bằng AI" : "Phân tích trang bằng AI"}
-                <small>Gửi phần chữ tới Voca và AI. Hiện nghĩa từng phần.</small>
+                <small>Gửi phần chữ tới Voca và AI.</small>
               </span>
-              {isPopup ? <PanelRightOpen size={15} /> : <ChevronRight size={15} />}
+              <ChevronRight size={15} />
             </button>}
         </div>
       </>}

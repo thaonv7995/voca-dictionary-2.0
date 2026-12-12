@@ -1,5 +1,5 @@
 // Keep controls independent of the fonts, colors and layout of the host page.
-export function overlay(kind: "quick-add" | "tooltip", css: string) {
+export function overlay(kind: "quick-add" | "tooltip" | "progress", css: string) {
   const host = document.createElement("div");
   host.setAttribute("data-voca-" + kind, "");
   const root = host.attachShadow({ mode: "closed" });
@@ -34,6 +34,13 @@ export function overlay(kind: "quick-add" | "tooltip", css: string) {
     button:disabled { cursor: default; opacity: .7; }
     button.icon { width: 26px; height: 26px; color: var(--subtle); padding: 0; }
     button.icon:hover:enabled { color: var(--text); }
+    button[aria-busy=true]::before {
+      content: ""; width: 11px; height: 11px; flex-shrink: 0; border: 1.6px solid currentColor;
+      border-right-color: transparent; border-radius: 50%; animation: rotate .7s linear infinite;
+    }
+    button[aria-busy=true] svg { display: none; }
+    @keyframes rotate { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { button[aria-busy=true]::before { animation: none; } }
     ${css}
   `);
   root.adoptedStyleSheets = [sheet];

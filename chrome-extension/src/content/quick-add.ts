@@ -48,6 +48,7 @@ export function createQuickAdd(findCard: (text: string) => ReadingCard | undefin
   function hide() {
     revision++;
     window.clearTimeout(feedback);
+    save.removeAttribute("aria-busy");
     host.remove();
     selected = "";
     errorLabel.textContent = "";
@@ -100,9 +101,12 @@ export function createQuickAdd(findCard: (text: string) => ReadingCard | undefin
     if (!event.isTrusted || !sessionId || !selected || save.disabled) return;
     const request = ++revision;
     const card = findCard(selected);
+    const selection = window.getSelection();
+    const original = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
     window.clearTimeout(feedback);
     errorLabel.textContent = "";
     save.disabled = edit.disabled = true;
+    save.setAttribute("aria-busy", "true");
     save.textContent = editing || card?.slug ? "Đang mở…" : "Đang lưu…";
     schedule();
     try {
@@ -116,11 +120,17 @@ export function createQuickAdd(findCard: (text: string) => ReadingCard | undefin
       }
       if (request !== revision) return;
       if (editing || card?.slug) return hide();
+      save.removeAttribute("aria-busy");
       save.replaceChildren(icon("check"), "Đã lưu");
       edit.hidden = divider.hidden = true;
-      feedback = window.setTimeout(hide, 1500);
+      feedback = window.setTimeout(() => {
+        if (original && selection?.rangeCount && selection.getRangeAt(0) === original
+          && tidyTerm(selection.toString()) === selected) selection.removeAllRanges();
+        hide();
+      }, 650);
     } catch (error) {
       if (request !== revision) return;
+      save.removeAttribute("aria-busy");
       errorLabel.textContent = error instanceof Error ? error.message : "Thử lại trong Voca";
       save.textContent = card?.slug ? "Mở thẻ" : "Lưu bằng AI";
       edit.disabled = false;
