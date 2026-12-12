@@ -5,6 +5,7 @@ export const SESSION_KEY = "voca.session";
 export const SERVER_KEY = "voca.serverOrigin";
 export const RECENT_KEY = "voca.recent";
 export const PANEL_PATH = "sidepanel.html";
+export const POPUP_PATH = "popup.html";
 export const ADD_MENU = "voca-add-selection";
 export const READING_MENU = "voca-read-page";
 export const AI_READING_MENU = "voca-analyze-page";
@@ -32,6 +33,8 @@ export interface Capture {
   text: string;
   createdAt: number;
   meaningVi?: string;
+  language?: Language;
+  manual?: boolean;
 }
 
 export interface ReadingIntent {
@@ -44,6 +47,10 @@ export interface ReadingIntent {
 
 export type BackgroundRequest =
   | { kind: "connection" }
+  | { kind: "panel:open"; windowId: number; draft?: Pick<Capture, "text" | "meaningVi" | "language" | "manual"> }
+  | { kind: "panel:analyze"; windowId: number; tabId: number; pageUrl: string }
+  | { kind: "reading:scan"; sessionId: string; tabId: number }
+  | SaveCardRequest
   | { kind: "server:set"; origin: string }
   | { kind: "login"; origin: string; email: string; password: string }
   | { kind: "logout"; sessionId: string }
@@ -59,16 +66,21 @@ export interface SelectionCapture {
   meaningVi?: string;
 }
 
-export type ReadingCardAction = { sessionId: string } & (
+export type SaveCardRequest = { sessionId: string; word: string; language: Language } & (
+  | { kind: "card:create-ai" }
+  | { kind: "card:save" | "card:save-mastered"; meaningVi: string }
+);
+
+export type ReadingCardAction = SaveCardRequest | ({ sessionId: string } & (
   | { kind: "card:open"; slug: string; language: Language }
   | { kind: "card:level"; slug: string; level: Level }
-  | { kind: "card:save-mastered"; word: string; meaningVi: string; language: Language }
-);
+));
 
 export type ReadingRequest =
   | { kind: "reading:status" }
   | { kind: "reading:snapshot"; expectedUrl?: string }
-  | { kind: "reading:ai-apply"; sessionId: string; snapshotId: string; blocks: AnalyzedSegment[]; cards: ReadingCard[] }
+  | { kind: "reading:ai-apply"; sessionId: string; snapshotId: string; blocks: AnalyzedSegment[]; cards?: ReadingCard[] }
+  | { kind: "reading:ai-end"; snapshotId: string }
   | { kind: "reading:enable"; sessionId: string; cards: ReadingCard[] }
   | { kind: "reading:upsert"; sessionId: string; card: ReadingCard }
   | { kind: "reading:highlights"; visible: boolean }

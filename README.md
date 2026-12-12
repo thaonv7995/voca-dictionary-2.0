@@ -86,7 +86,7 @@ cd ../web && npm install && npm run dev
 ```bash
 cd web && npm run build                    # → web/dist
 cd ../backend && ./gradlew bootJar         # nhúng web/dist vào jar
-java -jar build/libs/voca-backend-2.6.0.jar
+java -jar build/libs/voca-backend-2.6.1.jar
 ```
 
 GitHub Actions đóng gói JAR, installer và `voca-chrome.zip` khi push tag `v*.*.*` (`.github/workflows/release.yml`).
@@ -121,6 +121,8 @@ Tất cả qua biến môi trường (đều có mặc định để chạy ngay
 | `VOCA_ADMIN_EMAIL` / `VOCA_ADMIN_PASSWORD` | `admin@voca.local` / `change-me` | Admin seed lần đầu |
 | `VOCA_JWT_ACCESS_TTL` | `43200` | TTL access token (giây, mặc định 12h) |
 | `VOCA_LLM_BASE_URL` · `VOCA_LLM_API_KEY` · `VOCA_LLM_MODEL` | — | LLM mặc định (hoặc cấu hình theo user trong Settings) |
+| `VOCA_LLM_PAGE_BATCH_TIMEOUT` | `120s` | Thời gian chờ AI cho mỗi lô khi phân tích toàn trang. Đặt lớn hơn 0 và dưới 15 phút. Giới hạn toàn trang là 15 phút, tạo thẻ là 60 giây. |
+| `VOCA_LLM_PAGE_CONCURRENCY` | `2` | Số lô AI chạy song song cho mỗi lần phân tích trang, từ `1` đến `3`. Chọn `1` nếu nhà cung cấp giới hạn số yêu cầu đồng thời. |
 | `VOCA_TTS_BASE_URL` · `VOCA_TTS_API_KEY` | — | TTS mặc định |
 
 ## API

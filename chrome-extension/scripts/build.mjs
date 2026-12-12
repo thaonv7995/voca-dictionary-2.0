@@ -24,6 +24,7 @@ await buildPanel({
 });
 
 await Promise.all([
+  copyFile(outDir + "/sidepanel.html", outDir + "/popup.html"),
   bundle({
     entryPoints: ["src/background.ts"],
     outfile: outDir + "/background.js",

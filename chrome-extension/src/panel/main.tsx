@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowDown, ArrowUpRight, BookOpen, Check, Highlighter, LogOut, Plus, Settings, Sparkles } from "lucide-react";
 import {
-  RECENT_KEY, captureKey, readingIntentKey,
+  ArrowLeft, ArrowUpRight, Check, ChevronDown, ChevronRight, Highlighter, History, Languages,
+  LoaderCircle, LogOut, MousePointer2, PanelRightOpen, Plus, RefreshCw, Settings, Sparkles, X,
+} from "lucide-react";
+import {
+  POPUP_PATH, RECENT_KEY, captureKey, readingIntentKey,
   type Capture, type ReadingIntent, type ReadingRequest, type ReadingStatus, type SessionView,
 } from "../shared/messages";
 import {
@@ -11,9 +14,14 @@ import {
 } from "../shared/model";
 import { ApiError, DEFAULT_ORIGIN, cardUrl, friendlyError } from "../shared/server";
 import { normalizeServerOrigin, serverPermission } from "../shared/server-origin";
-import { analyzeReading, appRequest, background, enableReading, loadCards, sendReading, updateReadingTabs } from "./client";
+import { analyzeReading, background, loadCards } from "./client";
+import type { PageProgress } from "./page-stream";
+import { sendReading } from "../shared/reading-tab";
 import { useActiveTab, useConnection, useSessionValue, useWindowId } from "./hooks";
 import "./panel.css";
+
+const isPopup = location.pathname === "/" + POPUP_PATH;
+if (isPopup) document.documentElement.classList.add("popup");
 
 type Draft = {
   id: string;
@@ -70,12 +78,8 @@ function ServerSettings({ origin, signedIn, close }: { origin: string; signedIn:
 
   return (
     <section className="surface" aria-labelledby="server-heading">
-      <div className="section-title">
-        <div className="section-icon"><Settings size={17} /></div>
-        <h1 id="server-heading">Máy chủ Voca</h1>
-      </div>
       <form onSubmit={save}>
-        <label>URL máy chủ
+        <label id="server-heading">Máy chủ Voca
           <input value={input} required disabled={busy} autoCapitalize="none" spellCheck={false}
             placeholder="https://voca.example.com" onChange={(event) => { setInput(event.target.value); setError(""); }} />
         </label>
@@ -116,11 +120,10 @@ function LoginForm({ hasDraft, origin, openSettings }: { hasDraft: boolean; orig
 
   return (
     <section className="surface login">
-      <div className="section-icon"><BookOpen size={18} /></div>
-      <h1>Đăng nhập Voca</h1>
-      <p className="muted">{hasDraft ? "Vùng chọn đã được giữ lại. Đăng nhập để thêm vào kho từ." : "Dùng tài khoản Voca của bạn để lưu từ và đọc nghĩa trên trang."}</p>
+      <h1>Đăng nhập</h1>
+      {hasDraft && <p className="hint">Đăng nhập để lưu từ đã chọn.</p>}
       <div className="server-actions">
-        <span className="muted server-origin">{origin}</span>
+        <span className="hint server-origin">{origin}</span>
         <button type="button" className="text-button" disabled={busy} onClick={openSettings}>Đổi máy chủ</button>
       </div>
       <form onSubmit={submit}>
@@ -129,18 +132,17 @@ function LoginForm({ hasDraft, origin, openSettings }: { hasDraft: boolean; orig
         {error && <p className="notice error" role="alert">{error}</p>}
         <button className="primary" disabled={busy}>{busy ? "Đang đăng nhập…" : "Đăng nhập"}</button>
       </form>
-      <a className="web-link" href={origin} target="_blank" rel="noreferrer">Mở Voca Web <ArrowUpRight size={14} /></a>
     </section>
   );
 }
 
 function ReadingPanel({ session, windowId }: { session: SessionView; windowId: number | undefined }) {
   const tab = useActiveTab(windowId);
-  const intent = useSessionValue<ReadingIntent>(windowId === undefined ? undefined : readingIntentKey(windowId));
+  const intent = useSessionValue<ReadingIntent>(isPopup || windowId === undefined ? undefined : readingIntentKey(windowId));
   const [report, setReport] = useState<{ tabId: number; status: ReadingStatus }>();
   const [busyTab, setBusyTab] = useState<number>();
   const [error, setError] = useState<{ tabId: number; message: string }>();
-  const [progress, setProgress] = useState<{ done: number; total: number }>();
+  const [progress, setProgress] = useState<PageProgress>();
   const analysis = useRef<AbortController | undefined>(undefined);
   const busy = useRef(false);
   const handledIntent = useRef<string | undefined>(undefined);
@@ -150,17 +152,27 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
   useEffect(() => () => analysis.current?.abort(), []);
 
   useEffect(() => {
-    if (tabId === undefined || busyTab === tabId) return;
+    if (tabId === undefined) return;
     let live = true;
     let timer: number | undefined;
+    let sequence = 0;
     const sync = async () => {
+      window.clearTimeout(timer);
+      const request = ++sequence;
       const next = await sendReading(tabId, { kind: "reading:status" }).catch(() => idleReading);
-      if (!live) return;
+      if (!live || request !== sequence) return;
       setReport({ tabId, status: next });
       if (next.scanning) timer = window.setTimeout(() => void sync(), 150);
     };
+    const onChange = (message: { kind?: string }, sender: chrome.runtime.MessageSender) => {
+      if (sender.id === chrome.runtime.id && sender.tab?.id === tabId && message.kind === "reading:changed") void sync();
+    };
     void sync();
+    chrome.runtime.onMessage.addListener(onChange);
+    window.addEventListener("focus", sync);
     return () => {
+      chrome.runtime.onMessage.removeListener(onChange);
+      window.removeEventListener("focus", sync);
       live = false;
       if (timer !== undefined) window.clearTimeout(timer);
     };
@@ -175,13 +187,20 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
     try {
       let next: ReadingStatus;
       if (change === "scan") {
-        const cards = await loadCards(session.id);
-        next = await enableReading(target, cards, session.id);
+        next = await background<ReadingStatus>({ kind: "reading:scan", tabId: target, sessionId: session.id });
       } else if (change === "ai") {
+        if (isPopup) {
+          if (!expectedUrl || windowId === undefined) {
+            throw new ApiError(0, "NO_TAB_ACCESS", "Hãy mở lại Voca trên trang cần đọc.");
+          }
+          await background<void>({ kind: "panel:analyze", windowId, tabId: target, pageUrl: expectedUrl });
+          window.close();
+          return;
+        }
         controller = new AbortController();
         analysis.current = controller;
-        setProgress({ done: 0, total: 0 });
-        next = await analyzeReading(target, session.id, controller.signal, (done, total) => setProgress({ done, total }), expectedUrl);
+        setProgress({ done: 0, total: 0, failed: 0 });
+        next = await analyzeReading(target, session.id, controller.signal, setProgress, expectedUrl);
       } else {
         next = await sendReading(target, change);
       }
@@ -194,7 +213,7 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
       setBusyTab(undefined);
       busy.current = false;
     }
-  }, [session.id]);
+  }, [session.id, windowId]);
 
   useEffect(() => {
     if (!intent || windowId === undefined || handledIntent.current === intent.id || busyTab !== undefined) return;
@@ -209,61 +228,73 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
     void changeReading(intent.tabId, intent.mode ?? "scan", intent.pageUrl);
   }, [busyTab, changeReading, intent, tabId, windowId]);
 
+  const analyzing = !!progress && busyTab === tabId;
+  const disabled = tabId === undefined || busyTab !== undefined;
+  const blocked = tab?.url && !/^https?:/u.test(tab.url);
+  const reading = status.enabled;
+  const summary = status.scanning || (busyTab !== undefined && busyTab === tabId && !progress)
+    ? "Đang cập nhật…"
+    : !status.highlights ? "Đang ẩn" : status.matches ? `${status.matches} vị trí` : "Chưa có từ khớp";
+  const handle = (change: ReadingChange) => {
+    if (tabId !== undefined) void changeReading(tabId, change, tab?.url);
+  };
+
   return (
-    <section className="surface reading" aria-labelledby="reading-heading">
-      <div className="section-title">
-        <div className="section-icon"><Highlighter size={17} /></div>
-        <div><h2 id="reading-heading">Đọc trên trang</h2><p className="muted">Nhận diện từ và cụm theo ngữ cảnh.</p></div>
-      </div>
-      <div className="reading-actions">
-        <button className="primary" type="button" disabled={tabId === undefined || busyTab !== undefined}
-          onClick={() => { if (tabId !== undefined) void changeReading(tabId, "ai", tab?.url); }}>
-          <Sparkles size={16} />{status.ai ? "Phân tích lại bằng AI" : "Phân tích trang bằng AI"}
-        </button>
-        {progress && <button className="text-button" type="button" onClick={() => analysis.current?.abort()}>Hủy phân tích</button>}
-      </div>
-      <p className="muted reading-disclosure">Khi bấm phân tích, toàn bộ HTML của tab hiện tại được gửi tới máy chủ Voca. Voca trích phần chữ cần phân tích để gửi tới nhà cung cấp AI đã cấu hình.</p>
-      <div className="reading-actions reading-options">
-        <button className="text-button" type="button" disabled={tabId === undefined || busyTab !== undefined}
-          onClick={() => { if (tabId !== undefined) void changeReading(tabId, "scan"); }}>Chỉ tô màu kho từ</button>
-        {status.enabled && <button className="text-button" type="button" disabled={busyTab !== undefined}
-          onClick={() => { if (tabId !== undefined) void changeReading(tabId, { kind: "reading:disable" }); }}>Tắt trên tab</button>}
-      </div>
-      <label className="setting">
-        <span>Hiện đánh dấu</span>
-        <input type="checkbox" role="switch" checked={status.enabled && status.highlights}
-          disabled={tabId === undefined || !status.enabled || busyTab !== undefined}
-          onChange={(event) => { if (tabId !== undefined) void changeReading(tabId, { kind: "reading:highlights", visible: event.target.checked }); }} />
-      </label>
-      <label className="setting">
-        <span>Hiện nghĩa Việt <small>Dưới chữ gốc</small></span>
-        <input type="checkbox" role="switch" aria-label="Hiện nghĩa Việt" checked={status.enabled && status.meanings}
-          disabled={tabId === undefined || !status.enabled || !status.highlights || busyTab !== undefined}
-          onChange={(event) => { if (tabId !== undefined) void changeReading(tabId, { kind: "reading:meanings", visible: event.target.checked }); }} />
-      </label>
-      <label className="setting">
-        <span>Nút thêm khi bôi đen</span>
-        <input type="checkbox" role="switch" checked={status.enabled && status.quickAdd}
-          disabled={tabId === undefined || !status.enabled || busyTab !== undefined}
-          onChange={(event) => { if (tabId !== undefined) void changeReading(tabId, { kind: "reading:quick-add", visible: event.target.checked }); }} />
-      </label>
-      <div className="reading-status muted" role="status">
-        {progress && busyTab === tabId
-          ? progress.total ? `AI đã xử lý ${progress.done}/${progress.total} phần của trang.` : "Đang gửi HTML của trang tới Voca…"
-          : status.scanning || (busyTab === tabId && busyTab !== undefined)
-          ? "Đang cập nhật trang…"
-          : status.enabled && !status.highlights
-            ? "Đã ẩn đánh dấu. Bật lại để tiếp tục đọc."
-          : status.enabled
-            ? status.matches ? `Đã tô màu ${status.matches} vị trí trên trang.` : "Chưa có từ trong kho khớp với trang này."
-            : "Bật trên trang web bạn đang đọc."}
-        {status.enabled && status.highlights && <p>Rê chuột để xem nhanh. Bấm vào chữ đã tô để mở chi tiết.</p>}
-      </div>
+    <section className="reading" aria-label="Đọc trên trang">
+      {blocked ? <p className="hint restricted">Chrome giới hạn quyền đọc trên trang này.</p> : <>
+        {reading && <>
+          <div className="reading-header">
+            <span className="read-state" role="status"><span className="dot" />
+              {status.ai ? "Đọc với AI" : "Kho từ"} · {summary}
+            </span>
+            <button className="text-button" type="button" disabled={disabled}
+              onClick={() => handle({ kind: "reading:disable" })}>Tắt trên tab</button>
+          </div>
+          <label className="setting">
+            <Highlighter size={16} /><span>Đánh dấu từ</span>
+            <input type="checkbox" role="switch" checked={status.highlights} disabled={disabled}
+              onChange={(event) => handle({ kind: "reading:highlights", visible: event.target.checked })} />
+          </label>
+          <label className="setting" title="Hiện nghĩa dưới từ khi dòng có đủ chỗ">
+            <Languages size={16} /><span>Hiện nghĩa Việt</span>
+            <input type="checkbox" role="switch" checked={status.meanings} disabled={disabled || !status.highlights}
+              onChange={(event) => handle({ kind: "reading:meanings", visible: event.target.checked })} />
+          </label>
+          <label className="setting">
+            <MousePointer2 size={16} /><span>Nút lưu khi bôi đen</span>
+            <input type="checkbox" role="switch" checked={status.quickAdd} disabled={disabled}
+              onChange={(event) => handle({ kind: "reading:quick-add", visible: event.target.checked })} />
+          </label>
+          {status.highlights && <ul className="legend" aria-label="Cấp độ từ vựng">
+            {Object.entries(LEVEL_LABELS).map(([level, label]) => <li key={level}><i data-level={level} />{label}</li>)}
+            {status.ai && <li><i data-level="unsaved" />Chưa lưu</li>}
+          </ul>}
+        </>}
+        <div className="commands">
+          <button type="button" className="command" disabled={disabled} onClick={() => handle("scan")}>
+            {reading && !status.ai ? <RefreshCw size={16} /> : <Highlighter size={16} />}
+            <span>{!reading ? (busyTab !== undefined && !progress ? "Đang tô màu…" : "Tô màu kho từ")
+              : status.ai ? "Chỉ tô màu kho từ" : "Quét lại kho từ"}</span>
+            <ChevronRight size={15} />
+          </button>
+          {progress ? <div className="progress" role="status">
+            <div><LoaderCircle size={16} className="spin" />
+              <span>{!analyzing ? "Đang phân tích tab khác" : progress.total
+                ? `Đã xử lý ${progress.done}/${progress.total} phần${progress.failed ? " · " + progress.failed + " lỗi" : ""}`
+                : "Đang phân tích trang…"}</span>
+              <button type="button" className="text-button" onClick={() => analysis.current?.abort()}>Dừng</button>
+            </div>
+            <progress aria-label="Tiến độ phân tích" max={progress.total || 1} value={progress.total ? progress.done : undefined} />
+          </div> :
+            <button type="button" className="command ai" disabled={disabled} onClick={() => handle("ai")}>
+              <Sparkles size={16} /><span>{status.ai ? "Phân tích lại bằng AI" : "Phân tích trang bằng AI"}
+                <small>Gửi phần chữ tới Voca và AI. Hiện nghĩa từng phần.</small>
+              </span>
+              {isPopup ? <PanelRightOpen size={15} /> : <ChevronRight size={15} />}
+            </button>}
+        </div>
+      </>}
       {error && error.tabId === tabId && <p className="notice error" role="alert">{error.message}</p>}
-      <ul className="legend" aria-label="Cấp độ từ vựng">
-        {Object.entries(LEVEL_LABELS).map(([level, label]) => <li key={level}><i data-level={level} />{label}</li>)}
-        {status.ai && <li><i data-level="unsaved" />Chưa có trong kho</li>}
-      </ul>
     </section>
   );
 }
@@ -273,14 +304,14 @@ function App() {
   const session = connection?.session;
   const origin = connection?.origin ?? DEFAULT_ORIGIN;
   const windowId = useWindowId();
-  const capture = useSessionValue<Capture>(windowId === undefined ? undefined : captureKey(windowId));
+  const capture = useSessionValue<Capture>(isPopup || windowId === undefined ? undefined : captureKey(windowId));
   const recent = useSessionValue<Recent>(RECENT_KEY);
   const seenCapture = useRef<string | undefined>(undefined);
   const [draft, setDraft] = useState<Draft>(() => blankDraft());
   const [notice, setNotice] = useState<Notice>();
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
-  const wordInput = useRef<HTMLTextAreaElement>(null);
+  const wordInput = useRef<HTMLInputElement>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const currentSessionId = useRef<string | undefined>(undefined);
@@ -289,18 +320,47 @@ function App() {
   useEffect(() => setNotice(undefined), [origin]);
 
   useEffect(() => {
+    if (!isPopup || windowId === undefined) return;
+    let live = true;
+    async function prefill() {
+      const [tab] = await chrome.tabs.query({ active: true, windowId });
+      if (tab?.id === undefined || !/^https?:/u.test(tab.url ?? "")) return;
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => {
+          const selection = window.getSelection();
+          if (!selection || selection.isCollapsed || !selection.rangeCount) return "";
+          const range = selection.getRangeAt(0);
+          for (const node of [range.startContainer, range.endContainer]) {
+            const element = node instanceof Element ? node : node.parentElement;
+            if (element?.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]')) return "";
+          }
+          const text = selection.toString();
+          return text.length <= 1000 ? text : "";
+        },
+      });
+      const word = tidyTerm(result ?? "");
+      if (!live || !/[\p{L}\p{N}]/u.test(word) || [...word].length > MAX_TERM_LENGTH) return;
+      setDraft((current) => current.word ? current : { ...current, word, language: guessLanguage(word) });
+    }
+    void prefill().catch(() => {});
+    return () => { live = false; };
+  }, [windowId]);
+
+  useEffect(() => {
     if (!capture || seenCapture.current === capture.id || Date.now() - capture.createdAt > intentLifetime) return;
     seenCapture.current = capture.id;
     setDraft({
-      ...blankDraft(guessLanguage(capture.text)), word: capture.text, captureId: capture.id,
-      meaning: capture.meaningVi ?? "", mode: capture.meaningVi ? "manual" : "ai",
+      ...blankDraft(capture.language ?? guessLanguage(capture.text)), word: capture.text, captureId: capture.id,
+      languagePicked: !!capture.language,
+      meaning: capture.meaningVi ?? "", mode: (capture.manual ?? !!capture.meaningVi) ? "manual" : "ai",
     });
     setNotice(undefined);
     setSettingsOpen(false);
   }, [capture]);
 
   useEffect(() => {
-    if (draft.captureId && session?.id && !settingsOpen) wordInput.current?.focus();
+    if ((isPopup || draft.captureId) && session?.id && !settingsOpen) wordInput.current?.focus();
   }, [draft.captureId, session?.id, settingsOpen]);
 
   function patchDraft(fields: Partial<Draft>) {
@@ -333,22 +393,14 @@ function App() {
     setSaving(true);
     setNotice(undefined);
     try {
-      const manual = submitted.mode === "manual";
-      const card = await appRequest<Card>(session.id, manual ? "/api/cards" : "/api/cards/create", {
-        method: "POST",
-        signal: AbortSignal.timeout(manual ? 20_000 : 75_000),
-        body: JSON.stringify(manual
-          ? { word, language: submitted.language, meaningVi: meaning }
-          : { word, language: submitted.language, preserveWord: true }),
-      });
+      const term = { word, language: submitted.language, sessionId: session.id };
+      const item = await background<RecentCard>(submitted.mode === "manual"
+        ? { ...term, kind: "card:save", meaningVi: meaning }
+        : { ...term, kind: "card:create-ai" });
       if (currentSessionId.current !== session.id) return;
-      const { id, slug, language, level } = card;
-      const item: RecentCard = { id, slug, word: card.word, language, level };
-      setNotice({ tone: "success", text: "Đã thêm “" + card.word + "”", card: item });
-      setDraft((current) => current.id === submitted.id ? blankDraft(language) : current);
+      setNotice({ tone: "success", text: "Đã lưu “" + item.word + "”", card: item });
+      setDraft((current) => current.id === submitted.id ? blankDraft(item.language) : current);
       clearCapture(submitted.captureId);
-      void background<void>({ kind: "recent", sessionId: session.id, card: item }).catch(() => {});
-      void updateReadingTabs(card, session.id).catch(() => {});
     } catch (problem) {
       if (currentSessionId.current !== session.id) return;
       let existing: Card | undefined;
@@ -373,6 +425,7 @@ function App() {
     try {
       await background<void>({ kind: "logout", sessionId: session.id });
       clearCapture(draft.captureId);
+      setSettingsOpen(false);
       setDraft(blankDraft());
       setNotice(undefined);
     } catch (problem) {
@@ -382,69 +435,115 @@ function App() {
     }
   }
 
+  async function openPanel() {
+    if (windowId === undefined) return;
+    try {
+      await background<void>({ kind: "panel:open", windowId, draft: draft.word.trim() ? {
+        text: draft.word, language: draft.language, meaningVi: draft.meaning, manual: draft.mode === "manual",
+      } : undefined });
+      window.close();
+    } catch (error) {
+      setNotice({ tone: "error", text: friendlyError(error) });
+    }
+  }
+
+  const hasWord = !!draft.word.trim();
+  const manual = draft.mode === "manual";
+  const editingInPopup = isPopup && (hasWord || manual);
   return (
     <main>
       <header className="masthead">
-        <a className="brand" href={origin} target="_blank" rel="noreferrer">
-          <img src="./icon.png" alt="" width="32" height="32" /><span>Voca <strong>Dictionary</strong></span>
-        </a>
-        <div className="toolbar">
-          <button className="icon-button" type="button" aria-label="Máy chủ Voca" title="Máy chủ Voca"
-            disabled={!connection || settingsOpen} onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>
-          {session && !settingsOpen && <button className="icon-button" type="button" aria-label="Đăng xuất" title="Đăng xuất" disabled={signingOut} onClick={() => void logout()}><LogOut size={17} /></button>}
-        </div>
+        {settingsOpen ? <>
+          <button className="icon-button" aria-label="Quay lại" title="Quay lại" onClick={() => setSettingsOpen(false)}>
+            <ArrowLeft size={17} />
+          </button>
+          <h1>Cài đặt</h1>
+        </> : <>
+          <a className="brand" href={origin} target="_blank" rel="noreferrer" title="Mở kho từ Voca">
+            <img src="./icon.png" alt="" width="22" height="22" />Voca<ArrowUpRight size={13} />
+          </a>
+          <div className="toolbar">
+            {isPopup && session && <button className="icon-button" type="button" aria-label="Mở bảng bên" title="Mở bảng bên"
+              disabled={windowId === undefined || saving} onClick={() => void openPanel()}><PanelRightOpen size={16} /></button>}
+            <button className="icon-button" type="button" aria-label="Cài đặt" title="Cài đặt"
+              disabled={!connection} onClick={() => { setNotice(undefined); setSettingsOpen(true); }}><Settings size={16} /></button>
+          </div>
+        </>}
       </header>
 
       {!connection ? <p className="loading" role="status">Đang mở Voca…</p>
-        : settingsOpen ? <ServerSettings origin={origin} signedIn={!!session} close={() => setSettingsOpen(false)} />
-        : !session ? <LoginForm key={origin} origin={origin} hasDraft={!!draft.word} openSettings={() => setSettingsOpen(true)} />
-        : <>
-          <section className="surface capture" aria-labelledby="capture-heading">
-            <div className="section-title">
-              <div className="section-icon"><Plus size={19} /></div>
-              <div><h1 id="capture-heading">Thêm vào Voca</h1><p className="muted">Nhập hoặc bôi đen từ, cụm từ trên web.</p></div>
-            </div>
-            <form onSubmit={addCard}>
-              <label htmlFor="word">Từ hoặc cụm từ</label>
-              <textarea ref={wordInput} id="word" rows={2} value={draft.word} disabled={saving} placeholder="Ví dụ: look forward to"
+        : settingsOpen ? <>
+          {session && <div className="account">
+            <span title={session.user.email}>{session.user.email}</span>
+            <button className="text-button" type="button" disabled={signingOut} onClick={() => void logout()}>
+              <LogOut size={14} />Đăng xuất
+            </button>
+          </div>}
+          <ServerSettings origin={origin} signedIn={!!session} close={() => setSettingsOpen(false)} />
+        </>
+        : !session ? <LoginForm key={origin} origin={origin} hasDraft={hasWord} openSettings={() => setSettingsOpen(true)} />
+        : <section className="capture" aria-label="Thêm vào Voca">
+          <form onSubmit={addCard}>
+            <div className="term">
+              <Plus size={16} />
+              <input ref={wordInput} id="word" aria-label="Từ hoặc cụm từ" value={draft.word} disabled={saving}
+                placeholder="Thêm từ hoặc cụm từ…" autoComplete="off" spellCheck={false} required
                 onChange={(event) => {
                   const word = event.target.value;
                   const language = draft.languagePicked || !word.trim() ? draft.language : guessLanguage(word);
                   patchDraft({ word, language });
                 }} />
-              <div className="options">
-                <label>Ngôn ngữ<select value={draft.language} disabled={saving}
+              {draft.word && <button type="button" className="icon-button" aria-label="Xóa nội dung" title="Xóa nội dung"
+                disabled={saving} onClick={() => {
+                  clearCapture(draft.captureId);
+                  setDraft(blankDraft());
+                  setNotice(undefined);
+                  wordInput.current?.focus();
+                }}><X size={15} /></button>}
+            </div>
+            {(hasWord || manual) && <>
+              {manual && <textarea rows={2} aria-label="Nghĩa tiếng Việt" placeholder="Nghĩa tiếng Việt"
+                value={draft.meaning} maxLength={MAX_MEANING_LENGTH} disabled={saving} required
+                onChange={(event) => patchDraft({ meaning: event.target.value })} />}
+              <div className="editor-actions">
+                <select value={draft.language} disabled={saving} aria-label="Ngôn ngữ"
                   onChange={(event) => patchDraft({ language: event.target.value as Language, languagePicked: true })}>
-                  <option value="en">English</option><option value="zh-CN">中文</option>
-                </select></label>
-                <label>Cách thêm<select value={draft.mode} disabled={saving} onChange={(event) => patchDraft({ mode: event.target.value as Draft["mode"] })}>
-                  <option value="ai">Tạo thẻ bằng AI</option><option value="manual">Nhập nghĩa và lưu</option>
-                </select></label>
+                  <option value="en">EN</option><option value="zh-CN">中文</option>
+                </select>
+                <button type="button" className="text-button" disabled={saving}
+                  onClick={() => patchDraft({ mode: manual ? "ai" : "manual" })}>
+                  {manual ? "Dùng AI" : "Nhập nghĩa"}
+                </button>
+                <button className="primary" disabled={saving || !hasWord}>
+                  {saving ? <LoaderCircle size={14} className="spin" /> : manual ? <Check size={14} /> : <Sparkles size={14} />}
+                  {saving ? "Đang lưu…" : manual ? "Lưu từ" : "Lưu bằng AI"}
+                </button>
               </div>
-              {draft.mode === "manual" && <label>Nghĩa tiếng Việt<textarea rows={2} value={draft.meaning} maxLength={MAX_MEANING_LENGTH}
-                disabled={saving} required onChange={(event) => patchDraft({ meaning: event.target.value })} /></label>}
-              <button className="primary" disabled={saving || !draft.word.trim()}><Plus size={16} />{saving ? "Đang thêm…" : "Thêm từ"}</button>
-              {draft.mode === "ai" && <p className="form-note">Từ hoặc cụm có thể được gửi tới nhà cung cấp AI đã cấu hình trong Voca.</p>}
-            </form>
-            {notice && <div className={"notice " + notice.tone} role={notice.tone === "error" ? "alert" : "status"}>
-              {notice.tone === "success" && <Check size={16} />}
-              <div>{notice.text}
-                {notice.card && <a className="web-link" href={cardUrl(origin, notice.card.slug, notice.card.language)} target="_blank" rel="noreferrer">Mở trong Voca <ArrowUpRight size={13} /></a>}
-              </div>
-            </div>}
-          </section>
-          <ReadingPanel key={session.id} session={session} windowId={windowId} />
-          {recent?.sessionId === session.id && recent.cards.length > 0 &&
-            <section className="recent" aria-labelledby="recent-heading">
-              <h2 id="recent-heading"><ArrowDown size={15} /> Vừa thêm</h2>
-              <ul>{recent.cards.map((card) => <li key={card.id}>
-                <a href={cardUrl(origin, card.slug, card.language)} target="_blank" rel="noreferrer">
-                  <span>{card.word}</span><ArrowUpRight size={14} />
-                </a>
-              </li>)}</ul>
-            </section>}
-          <footer>{session.user.email}</footer>
-        </>}
+              {!manual && <p className="hint">Voca có thể gửi từ này tới nhà cung cấp AI.</p>}
+            </>}
+          </form>
+        </section>}
+      {notice && session && (!settingsOpen || notice.tone === "error") &&
+        <div className={"notice " + notice.tone} role={notice.tone === "error" ? "alert" : "status"}>
+        {notice.tone === "success" && <Check size={15} />}
+        <span>{notice.text}</span>
+        {notice.card && <a className="web-link" href={cardUrl(origin, notice.card.slug, notice.card.language)} target="_blank" rel="noreferrer">
+          Mở thẻ <ArrowUpRight size={13} />
+        </a>}
+      </div>}
+      {session && <details className="reader" hidden={settingsOpen} open={!editingInPopup}>
+        <summary hidden={!editingInPopup}><Highlighter size={15} />Đọc trên trang<ChevronDown size={14} /></summary>
+        <ReadingPanel key={session.id} session={session} windowId={windowId} />
+      </details>}
+      {session && !settingsOpen && !editingInPopup && recent?.sessionId === session.id && recent.cards.length > 0 &&
+        <details className="recent">
+          <summary><History size={15} />Vừa lưu<span>{recent.cards[0].word}</span><ChevronDown size={14} /></summary>
+          <ul>{recent.cards.map((card) => <li key={card.id}>
+            <a href={cardUrl(origin, card.slug, card.language)} target="_blank" rel="noreferrer">
+              <span>{card.word}</span><ArrowUpRight size={14} />
+            </a>
+          </li>)}</ul>
+        </details>}
     </main>
   );
 }

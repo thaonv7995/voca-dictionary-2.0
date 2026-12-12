@@ -1,13 +1,10 @@
 import type { Access } from "./messages";
+import { ApiError } from "./api-error";
+
+export { ApiError };
 
 declare const __VOCA_ORIGIN__: string;
 export const DEFAULT_ORIGIN = __VOCA_ORIGIN__;
-
-export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
-    super(message);
-  }
-}
 
 export async function serverResponse(origin: string, path: string, options: RequestInit = {}, token?: string): Promise<Response> {
   const headers = new Headers(options.headers);

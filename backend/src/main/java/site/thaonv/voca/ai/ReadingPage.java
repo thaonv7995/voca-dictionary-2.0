@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 
 final class ReadingPage {
     static final int MAX_BLOCK_LENGTH = 1_500;
-    static final int MAX_BATCH_LENGTH = 5_200;
+    static final int MAX_BATCH_LENGTH = 2_000;
     static final int MAX_BATCH_BLOCKS = 32;
     private static final int MAX_HTML_BYTES = 8 * 1024 * 1024;
     private static final int MAX_TEXT_LENGTH = 100_000;

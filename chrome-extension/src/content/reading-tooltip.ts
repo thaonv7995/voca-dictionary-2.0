@@ -1,6 +1,6 @@
-import type { ReadingCardAction, Reply } from "../shared/messages";
 import { LEVEL_LABELS, MAX_MEANING_LENGTH, type Language, type Level } from "../shared/model";
-import { sendCapture } from "./quick-add";
+import { sendAction, sendCapture } from "./quick-add";
+import { button, icon, overlay } from "./overlay";
 
 export interface TooltipEntry {
   word: string;
@@ -14,92 +14,83 @@ export interface TooltipEntry {
   example?: string;
 }
 
-function button(label: string, className = ""): HTMLButtonElement {
-  const element = document.createElement("button");
-  element.type = "button";
-  element.textContent = label;
-  element.className = className;
-  return element;
+export interface TooltipTarget {
+  bounds: () => DOMRect | undefined;
+  read: () => TooltipEntry | undefined;
+  sessionId: string;
 }
 
 export function createReadingTooltip() {
-  const host = document.createElement("div");
-  host.dataset.vocaTooltip = "";
-  const root = host.attachShadow({ mode: "closed" });
+  const { host, root } = overlay("tooltip", `
+    section {
+      width: max-content; min-width: min(146px, 86vw); max-width: min(312px, calc(100vw - 16px));
+      padding: 8px 11px 10px; max-height: min(320px, 65vh); overflow: auto; overscroll-behavior: contain;
+    }
+    header, .actions, .levels { display: flex; align-items: center; gap: 3px; }
+    header { margin: 0 -4px 0 0; }
+    strong { font-size: 14px; line-height: 1.3; font-weight: 650; margin-right: 2px; }
+    .status { font-size: 11px; color: var(--subtle); margin-left: auto; padding: 0 4px; white-space: nowrap; }
+    .status::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin: 0 5px 1px 0; background: var(--dot); }
+    [data-level=new] { --dot: #94a3b8; }
+    [data-level=learning] { --dot: #e59a0a; }
+    [data-level=known] { --dot: #3b82f6; }
+    [data-level=mastered] { --dot: #10b981; }
+    [data-level=unsaved] { --dot: #8b5cf6; }
+    p { margin: 3px 0 0; }
+    .context, .pronunciation, .feedback { color: var(--subtle); font-size: 12px; }
+    .context { margin-top: 6px; }
+    .pronunciation { margin-top: 0; }
+    .levels, .actions { flex-wrap: wrap; margin: 9px -2px -2px; padding-top: 7px; border-top: 1px solid var(--line); }
+    .levels button { flex: 1 0 auto; font-size: 11.5px; padding: 5px; color: var(--subtle); }
+    .levels button[aria-pressed=true] { color: var(--text); background: color-mix(in srgb, var(--dot) 21%, var(--surface)); }
+    .actions button:first-child { background: var(--accent); color: var(--on-accent); }
+    .actions button:first-child:hover:enabled { filter: brightness(1.1); }
+    .actions .icon { margin-left: auto; }
+    .feedback:empty { display: none; }
+  `);
   const container = document.createElement("section");
   container.lang = "vi";
   container.setAttribute("aria-label", "Chi tiết từ Voca");
   const header = document.createElement("header");
   const heading = document.createElement("strong");
-  const close = button("×", "close");
-  close.setAttribute("aria-label", "Đóng chi tiết");
-  header.append(heading, close);
+  const speak = button("Nghe phát âm", "sound");
   const status = document.createElement("span");
+  status.className = "status";
+  const openCard = button("Mở trong Voca", "open");
+  const close = button("Đóng chi tiết", "close");
+  header.append(heading, speak, status, openCard, close);
+
   const pronunciation = document.createElement("p");
   pronunciation.className = "pronunciation";
   const meaning = document.createElement("p");
   const context = document.createElement("p");
   context.className = "context";
-  const details = document.createElement("div");
-  const speak = button("Nghe phát âm", "secondary");
-  const actions = document.createElement("div");
-  actions.className = "actions";
   const levels = document.createElement("div");
-  levels.className = "actions levels";
+  levels.className = "levels";
   levels.setAttribute("role", "group");
   levels.setAttribute("aria-label", "Cấp độ từ vựng");
   const levelButtons = Object.entries(LEVEL_LABELS).map(([value, label]) => {
-    const control = button(label, "secondary");
+    const control = button(label);
+    control.dataset.level = value;
     levels.append(control);
     return { value: value as Level, control };
   });
-  const openCard = button("Mở trong Voca", "secondary");
-  const saveMastered = button("Lưu là đã thuộc", "secondary");
-  actions.append(speak, openCard, saveMastered);
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const save = button("Lưu từ");
+  save.prepend(icon("plus"));
+  const saveMastered = button("Đã thuộc");
+  saveMastered.title = "Lưu là đã thuộc";
+  const edit = button("Chỉnh sửa trước khi lưu", "edit");
+  actions.append(save, saveMastered, edit);
   const feedback = document.createElement("p");
   feedback.className = "feedback";
   feedback.setAttribute("role", "status");
-  details.append(actions, levels, feedback);
-  const add = button("Thêm vào Voca");
-  container.append(header, status, pronunciation, meaning, context, details, add);
+  container.append(header, pronunciation, meaning, context, levels, actions, feedback);
   root.append(container);
 
-  const style = new CSSStyleSheet();
-  style.replaceSync(`section {
-    color-scheme: light dark; box-sizing: border-box; width: max-content; min-width: min(160px, 85vw);
-    max-width: min(328px, calc(100vw - 16px)); border-radius: 10px; padding: 10px 12px;
-    color: #18251f; background: #fff; border: 1px solid #dce6df;
-    box-shadow: 0 4px 16px rgb(0 0 0 / 20%); font: 14px/1.4 system-ui, sans-serif;
-    overflow-wrap: anywhere; max-height: min(310px, 60vh); overflow: auto;
-  }
-  header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
-  strong { font-size: 15px; }
-  span { display: block; font-size: 11px; color: #356051; margin-top: 2px; }
-  p { margin: 7px 0 0; }
-  .context, .pronunciation { color: #4c6356; font-size: 12px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-  button { border-radius: 6px; padding: 5px 8px; cursor: pointer; font: 600 12px/1.4 system-ui, sans-serif; }
-  button { border: 1px solid transparent; background: #08704d; color: #fff; }
-  .secondary, .close { color: inherit; background: transparent; border: 1px solid #9db4a6; }
-  .levels button[aria-pressed="true"] { background: #08704d; border-color: #08704d; color: #fff; }
-  .close { margin: -3px -4px 0 0; padding: 0 6px; border-color: transparent; font-size: 17px; }
-  .feedback { font-size: 12px; }
-  .feedback:empty { display: none; }
-  section > button { margin-top: 8px; }
-  button:disabled { cursor: wait; opacity: 0.65; }
-  [hidden] { display: none; }
-  @media (prefers-color-scheme: dark) {
-    section { color: #e2eee6; background: #1e2923; border-color: #37493e; }
-    .context, .pronunciation, span { color: #b3c6ba; }
-  }`);
-  root.adoptedStyleSheets = [style];
-
-  interface Target {
-    mark: HTMLElement;
-    read: () => TooltipEntry | undefined;
-    sessionId: string;
-  }
-  let target: Target | undefined;
+  let target: TooltipTarget | undefined;
+  let previousFocus: HTMLElement | undefined;
   let pinned = false;
   let busy = false;
   let timer: number | undefined;
@@ -111,8 +102,8 @@ export function createReadingTooltip() {
 
   function hide(restoreFocus = false) {
     cancelHide();
-    if (restoreFocus && pinned) target?.mark.focus({ preventScroll: true });
-    target?.mark.removeAttribute("aria-expanded");
+    if (restoreFocus && pinned) previousFocus?.focus({ preventScroll: true });
+    previousFocus = undefined;
     host.remove();
     target = undefined;
     pinned = false;
@@ -120,18 +111,13 @@ export function createReadingTooltip() {
   }
 
   function deferHide() {
-    if (pinned) return;
-    cancelHide();
+    if (pinned || timer !== undefined || !target) return;
     timer = window.setTimeout(hide, 220);
   }
 
   function position() {
-    if (!target?.mark.isConnected) {
-      hide();
-      return;
-    }
-    const rect = target.mark.getBoundingClientRect();
-    if (rect.bottom < 0 || rect.top > innerHeight) {
+    const rect = target?.bounds();
+    if (!rect || rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) {
       hide();
       return;
     }
@@ -152,56 +138,60 @@ export function createReadingTooltip() {
     }
     heading.lang = entry.language;
     heading.textContent = entry.word;
-    status.textContent = entry.level ? "Trong kho · " + LEVEL_LABELS[entry.level] : "Chưa có trong kho";
+    status.dataset.level = entry.level ?? "unsaved";
+    status.textContent = entry.level ? LEVEL_LABELS[entry.level] : "Chưa lưu";
     meaning.hidden = !entry.meaningVi;
     meaning.textContent = entry.meaningVi;
     pronunciation.hidden = !pinned || !entry.pronunciation;
     pronunciation.textContent = entry.pronunciation ?? "";
-    const example = entry.context || (pinned ? entry.example : undefined);
+    const example = pinned ? entry.context || entry.example : undefined;
     context.lang = entry.language;
     context.hidden = !example;
     context.textContent = example ?? "";
-    close.hidden = details.hidden = !pinned;
+    close.hidden = !pinned;
     speak.hidden = typeof speechSynthesis === "undefined";
-    levels.hidden = openCard.hidden = !entry.slug || !entry.level;
-    saveMastered.hidden = entry.level !== null || !entry.meaningVi || entry.meaningVi.length > MAX_MEANING_LENGTH;
+    levels.hidden = openCard.hidden = !pinned || !entry.slug || !entry.level;
+    actions.hidden = entry.level !== null;
+    const hasMeaning = !!entry.meaningVi && entry.meaningVi.length <= MAX_MEANING_LENGTH;
+    saveMastered.hidden = !pinned || !hasMeaning;
+    edit.hidden = !hasMeaning;
+    const label = hasMeaning ? "Lưu từ" : "Chỉnh sửa";
+    if (save.textContent !== label) save.replaceChildren(icon(hasMeaning ? "plus" : "edit"), label);
     for (const { value, control } of levelButtons) {
       control.setAttribute("aria-pressed", String(entry.level === value));
       control.disabled = busy;
     }
-    openCard.disabled = add.disabled = saveMastered.disabled = busy;
-    add.hidden = entry.level !== null;
+    openCard.disabled = edit.disabled = save.disabled = saveMastered.disabled = busy;
     if (!host.isConnected) document.body?.append(host);
     position();
   }
 
-  function show(next: Target, pin: boolean) {
+  function show(next: TooltipTarget, pin: boolean, focus = false) {
     if ((!pin && pinned) || busy || !next.read()) return;
     cancelHide();
     if (target === next && pinned === pin && host.isConnected) return;
-    target?.mark.removeAttribute("aria-expanded");
+    if (pin && !pinned && document.activeElement instanceof HTMLElement) previousFocus = document.activeElement;
     target = next;
     pinned = pin;
-    if (pin) next.mark.setAttribute("aria-expanded", "true");
-    add.textContent = "Thêm vào Voca";
     feedback.textContent = "";
     refresh();
+    if (focus && pinned && target === next) close.focus({ preventScroll: true });
   }
 
   async function perform(
-    run: (active: Target, entry: TooltipEntry) => Promise<void>, showFeedback: (message: string) => void,
+    run: (active: TooltipTarget, entry: TooltipEntry) => Promise<void>,
   ) {
     const active = target;
     const entry = active?.read();
     if (!active || !entry || busy) return;
     busy = true;
-    showFeedback("");
+    feedback.textContent = "";
     refresh();
     try {
       await run(active, entry);
     } catch (error) {
       if (active !== target) return;
-      showFeedback(error instanceof Error ? error.message : "Thao tác chưa hoàn tất. Hãy thử lại.");
+      feedback.textContent = error instanceof Error ? error.message : "Thao tác chưa hoàn tất. Hãy thử lại.";
     } finally {
       if (active === target) {
         busy = false;
@@ -210,25 +200,30 @@ export function createReadingTooltip() {
     }
   }
 
-  async function sendAction(message: ReadingCardAction) {
-    const result: Reply<void> | undefined = await chrome.runtime.sendMessage(message).catch(() => undefined);
-    if (!result?.ok) throw new Error(result?.message ?? "Hãy mở lại Voca và thử lại.");
-  }
-
   host.addEventListener("pointerenter", cancelHide);
   host.addEventListener("pointerleave", deferHide);
   host.addEventListener("focusin", cancelHide);
   host.addEventListener("focusout", deferHide);
   close.addEventListener("click", () => hide(true));
-  add.addEventListener("click", (event) => {
+  function saveEntry(event: MouseEvent, action: "edit" | "new" | "mastered") {
     if (!event.isTrusted) return;
     void perform(async (active, entry) => {
-      const result = await sendCapture(active.sessionId, entry.lemma, entry.meaningVi);
-      if (active !== target) return;
-      if (result?.ok && result.data.opened) hide();
-      else throw new Error(result?.ok ? "Mở Voca để thêm" : "Thử lại trong Voca");
-    }, (message) => { add.textContent = message || "Đang mở Voca…"; });
-  });
+      const { lemma: word, meaningVi, language } = entry;
+      if (action === "edit" || !meaningVi || meaningVi.length > MAX_MEANING_LENGTH) {
+        const result = await sendCapture(active.sessionId, word, meaningVi);
+        if (active !== target) return;
+        if (!result?.ok || !result.data.opened) throw new Error("Mở lại Voca để thêm từ.");
+        hide();
+        return;
+      }
+      const kind = action === "mastered" ? "card:save-mastered" : "card:save";
+      await sendAction({ kind, sessionId: active.sessionId, word, meaningVi, language });
+      if (active === target) feedback.textContent = "Đã lưu";
+    });
+  }
+  save.addEventListener("click", (event) => saveEntry(event, "new"));
+  saveMastered.addEventListener("click", (event) => saveEntry(event, "mastered"));
+  edit.addEventListener("click", (event) => saveEntry(event, "edit"));
   speak.addEventListener("click", (event) => {
     const entry = target?.read();
     if (!event.isTrusted || !entry) return;
@@ -237,28 +232,20 @@ export function createReadingTooltip() {
     speechSynthesis.cancel();
     speechSynthesis.speak(audio);
   });
-  function report(message: string) { feedback.textContent = message; }
   openCard.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
     void perform(async ({ sessionId }, { slug, language }) => {
       if (slug) await sendAction({ kind: "card:open", sessionId, slug, language });
-    }, report);
+    });
   });
   for (const { value, control } of levelButtons) {
     control.addEventListener("click", (event) => {
       if (!event.isTrusted || target?.read()?.level === value) return;
       void perform(async ({ sessionId }, { slug }) => {
         if (slug) await sendAction({ kind: "card:level", sessionId, slug, level: value });
-      }, report);
+      });
     });
   }
-  saveMastered.addEventListener("click", (event) => {
-    if (!event.isTrusted) return;
-    void perform(async ({ sessionId }, { lemma, meaningVi, language }) => {
-      await sendAction({ kind: "card:save-mastered", sessionId, word: lemma, meaningVi, language });
-    }, report);
-  });
-
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !target) return;
     if (pinned) event.stopPropagation();
@@ -266,7 +253,7 @@ export function createReadingTooltip() {
   }, true);
   document.addEventListener("pointerdown", (event) => {
     const source = event.target;
-    if (pinned && source instanceof Node && !host.contains(source) && !target?.mark.contains(source)) hide();
+    if (pinned && source instanceof Node && !host.contains(source)) hide();
   }, true);
   window.addEventListener("resize", () => { if (pinned) position(); else hide(); }, { passive: true });
   window.addEventListener("scroll", (event) => {
@@ -278,26 +265,7 @@ export function createReadingTooltip() {
   return {
     hide,
     refresh,
-    detach(wrapper: HTMLElement) {
-      if (target && wrapper.contains(target.mark)) hide();
-    },
-    attach(mark: HTMLElement, read: Target["read"], sessionId: string) {
-      const next = { mark, read, sessionId };
-      const preview = () => show(next, false);
-      mark.addEventListener("pointerenter", preview);
-      mark.addEventListener("pointerleave", deferHide);
-      mark.addEventListener("focus", preview);
-      mark.addEventListener("blur", deferHide);
-      mark.addEventListener("click", (event) => {
-        if (!event.isTrusted || !window.getSelection()?.isCollapsed) return;
-        show(next, true);
-      });
-      mark.addEventListener("keydown", (event) => {
-        if ((event.key !== "Enter" && event.key !== " ") || !event.isTrusted || !read()) return;
-        event.preventDefault();
-        show(next, true);
-        if (pinned && target === next) close.focus();
-      });
-    },
+    deferHide,
+    show,
   };
 }

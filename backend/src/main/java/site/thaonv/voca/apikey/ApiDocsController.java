@@ -131,7 +131,9 @@ public class ApiDocsController {
             | 403 | FORBIDDEN | Key không đủ quyền cho endpoint | Tạo key với quyền phù hợp |
             | 404 | NOT_FOUND, AUDIO_NOT_FOUND | Không tìm thấy tài nguyên | Kiểm tra slug/id; audio cần POST tạo trước |
             | 429 | RATE_LIMITED | Vượt giới hạn tần suất | Chờ hết phút hiện tại rồi thử lại |
+            | 502 | LLM_UPSTREAM_ERROR | Lỗi kết nối hoặc phản hồi từ nhà cung cấp AI | Kiểm tra thông báo và cấu hình AI |
             | 503 | LLM_NOT_CONFIGURED, TTS_NOT_CONFIGURED | Server chưa cấu hình LLM/TTS | Liên hệ chủ Voca cấu hình |
+            | 504 | LLM_TIMEOUT | Hết thời gian chờ AI phản hồi | Thử lại sau hoặc chọn mô hình nhanh hơn |
 
             ### 3.4. Rate limiting
             - Giới hạn mặc định **120 request/phút cho mỗi key** (cửa sổ cố định theo phút).

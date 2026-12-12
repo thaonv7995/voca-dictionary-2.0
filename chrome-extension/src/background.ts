@@ -1,5 +1,5 @@
 import {
-  ADD_MENU, AI_READING_MENU, AI_READING_TITLE, LOCAL_READING_TITLE, PANEL_PATH, READING_MENU, RECENT_KEY,
+  ADD_MENU, AI_READING_MENU, AI_READING_TITLE, LOCAL_READING_TITLE, PANEL_PATH, POPUP_PATH, READING_MENU, RECENT_KEY,
   SERVER_KEY, SESSION_KEY, captureKey, readingIntentKey, sendToReadingTabs,
   type Access, type BackgroundRequest, type Capture, type Connection, type ReadingCardAction, type ReadingIntent,
   type Reply, type SelectionCapture, type SessionView,
@@ -7,6 +7,7 @@ import {
 import { LEVEL_LABELS, MAX_MEANING_LENGTH, MAX_TERM_LENGTH, tidyTerm, toReadingCard, type Card, type RecentCard } from "./shared/model";
 import { ApiError, authenticatedRequest, cardUrl, DEFAULT_ORIGIN, serverRequest } from "./shared/server";
 import { normalizeServerOrigin, serverPermission } from "./shared/server-origin";
+import { applyReading, connectReading } from "./shared/reading-tab";
 
 interface AuthResult {
   accessToken: string;
@@ -101,6 +102,32 @@ async function setServer(input: string, previous: string, session: Session | und
 }
 
 async function handleRequest(message: BackgroundRequest): Promise<unknown> {
+  if (message.kind === "panel:open" || message.kind === "panel:analyze") {
+    const { windowId } = message;
+    // Start opening inside the toolbar click. The panel can then outlive the popup.
+    await chrome.sidePanel.open({ windowId });
+    if (message.kind === "panel:analyze") {
+      return queueReading(windowId, message.tabId, "ai", message.pageUrl);
+    }
+    if (message.draft) {
+      const capture: Capture = { ...message.draft, id: crypto.randomUUID(), createdAt: Date.now() };
+      await windowTask(() => sessionStorage.set({ [captureKey(windowId)]: capture }));
+    }
+    return;
+  }
+  if (message.kind === "reading:scan") {
+    const { tabId, sessionId } = message;
+    await connectReading(tabId, "scan");
+    const { cards } = await authenticatedRequest<{ cards: Card[] }>(accessFor(sessionId), "/api/cards", {
+      signal: AbortSignal.timeout(15_000),
+    });
+    return applyReading(tabId, sessionId, {
+      kind: "reading:enable", sessionId, cards: cards.map(toReadingCard),
+    }, ensureSession);
+  }
+  if (message.kind === "card:save" || message.kind === "card:save-mastered" || message.kind === "card:create-ai") {
+    return readingCardAction(message);
+  }
   if (message.kind === "connection") {
     const [origin, session] = await Promise.all([currentOrigin(), readSession()]);
     return {
@@ -176,13 +203,22 @@ async function handleRequest(message: BackgroundRequest): Promise<unknown> {
   });
 }
 
-async function readingCardAction(message: ReadingCardAction): Promise<void> {
+function accessFor(sessionId: string) {
+  return (rejectedToken?: string) => handleRequest({ kind: "token", sessionId, rejectedToken }) as Promise<Access>;
+}
+
+async function ensureSession(sessionId: string): Promise<void> {
+  const current = await readSession();
+  if (current?.id !== sessionId || current.origin !== await currentOrigin()) throw sessionExpired();
+}
+
+async function readingCardAction(message: ReadingCardAction): Promise<RecentCard | undefined> {
   const { sessionId } = message;
-  const access = (rejectedToken?: string) => handleRequest({ kind: "token", sessionId, rejectedToken }) as Promise<Access>;
+  const access = accessFor(sessionId);
   if (message.kind !== "card:level" && message.language !== "en" && message.language !== "zh-CN") {
     throw new ApiError(400, "INVALID_LANGUAGE", "Không nhận diện được ngôn ngữ của thẻ.");
   }
-  if (message.kind !== "card:save-mastered") {
+  if (message.kind === "card:open" || message.kind === "card:level") {
     const { slug } = message;
     if (typeof slug !== "string" || !slug || slug.length > 512 || /[/\\%]|^\.{1,2}$/u.test(slug)) {
       throw new ApiError(400, "INVALID_CARD", "Không nhận diện được thẻ Voca.");
@@ -193,17 +229,21 @@ async function readingCardAction(message: ReadingCardAction): Promise<void> {
       return;
     }
   }
-  const signal = AbortSignal.timeout(15_000);
+  const signal = AbortSignal.timeout(message.kind === "card:create-ai" ? 75_000 : 20_000);
   let card: Card;
-  if (message.kind === "card:save-mastered") {
+  if (message.kind !== "card:level") {
     const word = typeof message.word === "string" ? tidyTerm(message.word.slice(0, 1_000)) : "";
-    const meaningVi = typeof message.meaningVi === "string" ? message.meaningVi.trim() : "";
+    const ai = message.kind === "card:create-ai";
+    const meaningVi = !ai && typeof message.meaningVi === "string" ? message.meaningVi.trim() : "";
     if (!/[\p{L}\p{N}]/u.test(word) || Array.from(word).length > MAX_TERM_LENGTH
-      || !meaningVi || meaningVi.length > MAX_MEANING_LENGTH) {
+      || (!ai && (!meaningVi || meaningVi.length > MAX_MEANING_LENGTH))) {
       throw new ApiError(400, "INVALID_CARD", "Hãy mở Voca để kiểm tra từ và nghĩa trước khi lưu.");
     }
-    card = await authenticatedRequest<Card>(access, "/api/cards", {
-      method: "POST", body: JSON.stringify({ word, meaningVi, language: message.language, level: "mastered" }), signal,
+    const initialLevel = message.kind === "card:save-mastered" ? "mastered" : "new";
+    card = await authenticatedRequest<Card>(access, ai ? "/api/cards/create" : "/api/cards", {
+      method: "POST", signal,
+      body: JSON.stringify(ai ? { word, language: message.language, preserveWord: true }
+        : { word, language: message.language, meaningVi, level: initialLevel }),
     });
     const { id, slug, language, level } = card;
     await handleRequest({ kind: "recent", sessionId, card: { id, slug, language, level, word: card.word } });
@@ -215,9 +255,10 @@ async function readingCardAction(message: ReadingCardAction): Promise<void> {
       method: "PATCH", body: JSON.stringify({ level: message.level }), signal,
     });
   }
-  const current = await readSession();
-  if (current?.id !== sessionId || current.origin !== await currentOrigin()) throw sessionExpired();
+  await ensureSession(sessionId);
   await sendToReadingTabs({ kind: "reading:upsert", sessionId, card: toReadingCard(card) });
+  const { id, slug, language, level, word } = card;
+  return { id, slug, language, level, word };
 }
 
 chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapture | ReadingCardAction, sender, respond: (reply: Reply<unknown>) => void) => {
@@ -239,11 +280,13 @@ chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapt
     return true;
   }
   let request: Promise<unknown>;
-  if (message.kind === "card:open" || message.kind === "card:level" || message.kind === "card:save-mastered") {
-    if (!fromReading) return;
+  if (fromReading) {
+    if (message.kind !== "card:open" && message.kind !== "card:level" && message.kind !== "card:save-mastered"
+      && message.kind !== "card:save" && message.kind !== "card:create-ai") return;
     request = readingCardAction(message);
   } else {
-    if (sender.url !== chrome.runtime.getURL(PANEL_PATH)) return;
+    if (sender.url !== chrome.runtime.getURL(PANEL_PATH) && sender.url !== chrome.runtime.getURL(POPUP_PATH)) return;
+    if (message.kind === "card:open" || message.kind === "card:level") return;
     request = handleRequest(message);
   }
   void request.then(
@@ -289,9 +332,10 @@ chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
 });
 
-chrome.action.onClicked.addListener((tab) => {
-  void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
-});
+function queueReading(windowId: number, tabId: number, mode: ReadingIntent["mode"], pageUrl?: string) {
+  const intent: ReadingIntent = { id: crypto.randomUUID(), createdAt: Date.now(), tabId, mode, pageUrl };
+  return windowTask(() => sessionStorage.set({ [readingIntentKey(windowId)]: intent }));
+}
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (tab?.id === undefined || (info.menuItemId !== ADD_MENU && info.menuItemId !== READING_MENU && info.menuItemId !== AI_READING_MENU)) return;
@@ -300,12 +344,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === ADD_MENU) {
     void captureSelection(tab.windowId, tidyTerm(info.selectionText ?? "").slice(0, 1_000));
   } else {
-    const intent: ReadingIntent = {
-      id: crypto.randomUUID(), createdAt: Date.now(), tabId: tab.id,
-      mode: info.menuItemId === AI_READING_MENU ? "ai" : "scan",
-      pageUrl: info.menuItemId === AI_READING_MENU ? info.pageUrl : undefined,
-    };
-    void windowTask(() => sessionStorage.set({ [readingIntentKey(tab.windowId)]: intent }));
+    const ai = info.menuItemId === AI_READING_MENU;
+    void queueReading(tab.windowId, tab.id, ai ? "ai" : "scan", ai ? info.pageUrl : undefined);
   }
 });
 

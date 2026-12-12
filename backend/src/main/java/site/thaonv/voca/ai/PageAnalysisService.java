@@ -11,6 +11,7 @@ import site.thaonv.voca.card.CardService;
 import site.thaonv.voca.common.ApiException;
 
 import java.text.Normalizer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -21,6 +22,7 @@ import java.util.Set;
 
 @Service
 public class PageAnalysisService {
+    private static final int MAX_LEGACY_REQUEST_LENGTH = 5_200;
     private static final int MAX_TERM_LENGTH = 160;
     private static final int MAX_ITEMS_PER_BLOCK = 24;
     private static final String SYSTEM_PROMPT = """
@@ -66,30 +68,33 @@ public class PageAnalysisService {
 
     public record Result(List<AnalyzedBlock> blocks) {}
 
-    record Context(AiConfigResolver.LlmConfig config, List<Card> vocabulary) {}
+    record SavedWord(String word, String level, String meaningVi) {}
+    record Context(AiConfigResolver.LlmConfig config, Map<String, SavedWord> vocabulary) {}
 
     Context context(Long ownerId) {
-        return new Context(config.resolveLlm(ownerId), cards.findByOwnerIdOrderByCreatedAtDesc(ownerId));
+        var provider = config.resolveLlm(ownerId);
+        // Build one immutable index before any parallel requests start.
+        Map<String, SavedWord> saved = new HashMap<>();
+        for (Card card : cards.findByOwnerIdOrderByCreatedAtDesc(ownerId)) {
+            saved.putIfAbsent(key(CardService.normalizeLanguage(card.getLanguage()), card.getWord()),
+                    new SavedWord(card.getWord(), card.getLevel(), card.getMeaningVi()));
+        }
+        return new Context(provider, Map.copyOf(saved));
     }
 
     public Result analyze(Long ownerId, List<Block> blocks) {
         validate(blocks);
-        return analyze(context(ownerId), blocks);
+        return analyze(context(ownerId), blocks, LlmClient.DEFAULT_TIMEOUT);
     }
 
-    Result analyze(Context context, List<Block> blocks) {
+    Result analyze(Context context, List<Block> blocks, Duration timeout) {
         String output = llm.complete(context.config(), List.of(
                 Map.of("role", "system", "content", SYSTEM_PROMPT),
-                Map.of("role", "user", "content", serialize(blocks))));
+                Map.of("role", "user", "content", serialize(blocks))), timeout);
         return interpret(blocks, output, context.vocabulary());
     }
 
-    Result interpret(List<Block> blocks, String output, List<Card> vocabulary) {
-        Map<String, Card> saved = new HashMap<>();
-        for (Card card : vocabulary) {
-            saved.putIfAbsent(key(CardService.normalizeLanguage(card.getLanguage()), card.getWord()), card);
-        }
-
+    Result interpret(List<Block> blocks, String output, Map<String, SavedWord> saved) {
         JsonNode results = parse(output).path("blocks");
         if (!results.isArray()) throw invalidModelResponse();
 
@@ -109,7 +114,7 @@ public class PageAnalysisService {
         return new Result(analyzed);
     }
 
-    private static List<Term> align(String source, JsonNode chunks, Map<String, Card> saved) {
+    private static List<Term> align(String source, JsonNode chunks, Map<String, SavedWord> saved) {
         List<Term> result = new ArrayList<>();
         int nextChunk = 0;
         for (JsonNode chunk : chunks) {
@@ -131,13 +136,13 @@ public class PageAnalysisService {
                 String language = languageOf(surface);
                 String lemma = field(item, "lemma");
                 if (lemma.isBlank() || lemma.length() > MAX_TERM_LENGTH) lemma = surface;
-                Card card = saved.get(key(language, surface));
+                SavedWord card = saved.get(key(language, surface));
                 if (card == null) card = saved.get(key(language, lemma));
 
                 String meaning = field(item, "meaningVi");
-                if (meaning.isEmpty() && card != null && card.getMeaningVi() != null) meaning = card.getMeaningVi();
+                if (meaning.isEmpty() && card != null && card.meaningVi() != null) meaning = card.meaningVi();
                 result.add(new Term(chunkStart + start, chunkStart + end, text.substring(start, end),
-                        card == null ? lemma : card.getWord(), language, card == null ? null : card.getLevel(),
+                        card == null ? lemma : card.word(), language, card == null ? null : card.level(),
                         compact(meaning, 240), compact(text, 420)));
                 if (result.size() == MAX_ITEMS_PER_BLOCK) return result;
             }
@@ -193,7 +198,7 @@ public class PageAnalysisService {
                     || block.text().isBlank() || block.text().length() > ReadingPage.MAX_BLOCK_LENGTH) throw invalidInput();
             length += block.text().length();
         }
-        if (length > ReadingPage.MAX_BATCH_LENGTH) throw invalidInput();
+        if (length > MAX_LEGACY_REQUEST_LENGTH) throw invalidInput();
     }
 
     private String serialize(List<Block> blocks) {

@@ -37,6 +37,8 @@ app:
     base-url: ${VOCA_LLM_BASE_URL:}
     api-key: ${VOCA_LLM_API_KEY:}
     model: ${VOCA_LLM_MODEL:gpt-4o-mini}
+    page-batch-timeout: ${VOCA_LLM_PAGE_BATCH_TIMEOUT:120s}
+    page-concurrency: ${VOCA_LLM_PAGE_CONCURRENCY:2}
   tts:
     base-url: ${VOCA_TTS_BASE_URL:}
     api-key: ${VOCA_TTS_API_KEY:}

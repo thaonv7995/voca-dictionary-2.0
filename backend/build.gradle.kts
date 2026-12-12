@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "site.thaonv.voca"
-version = "2.6.0"
+version = "2.6.1"
 
 java {
     toolchain {

@@ -1,29 +1,50 @@
 import type { ReadingRequest, ReadingStatus } from "../shared/messages";
 import type { AnalyzedSegment, PageSnapshot, PageTerm } from "../shared/page-analysis";
-import { LEVEL_LABELS, termKey, type ReadingCard } from "../shared/model";
+import { LEVEL_LABELS, guessLanguage, termKey, type Level, type ReadingCard } from "../shared/model";
 import { createMatcher, type Match } from "./matcher";
 import { createQuickAdd } from "./quick-add";
 import { capturePage, type CapturedPage } from "./page-snapshot";
-import { createReadingTooltip, type TooltipEntry } from "./reading-tooltip";
+import { createReadingTooltip, type TooltipEntry, type TooltipTarget } from "./reading-tooltip";
+import { createReadingGlosses } from "./reading-glosses";
 
+const isVnExpress = /^(?:[^.]+\.)*vnexpress\.net$/u.test(location.hostname);
 const excluded = [
   "head", "script", "style", "noscript", "iframe", "svg", "math", "canvas", "video", "audio",
   "a", "button", "input", "select", "textarea", "label", "option", "pre", "code", "kbd", "ruby",
-  "nav", "footer", "aside", "dialog", "[role=button]", "[role=link]", "[role=textbox]", "[role=menu]",
+  "h1", "nav", "footer", "aside", "dialog",
+  "[role=button]", "[role=link]", "[role=textbox]", "[role=menu]", "[role=navigation]", "[role=banner]", "[role=contentinfo]",
   "[contenteditable]:not([contenteditable=false])", "[hidden]", "[aria-hidden=true]",
+  "[data-voca-tooltip]", "[data-voca-quick-add]", "[data-voca-glosses]",
+  ...(isVnExpress ? [".main_fck_detail > .author", ".block_tag_detail"] : []),
 ].join(",");
 
-interface AnnotatedRun {
-  source: string;
-  prefix: string;
-  inserted: ChildNode[];
-}
+const functionWords = new Set("a an the and or but as at by for from in into of on so than that to up with if is are was were it its he she we you they who which this these those be been being do does did has have had".split(" "));
 
 type ReadingMatch = Match & { term?: PageTerm; continuation?: boolean };
 type AnalyzedText = { text: string; matches: ReadingMatch[] };
+type ActiveSnapshot = Omit<CapturedPage, "response"> & { id: string; appliedSession?: string };
+type Part = { match: ReadingMatch; range: Range; target: TooltipTarget; layer: Highlight };
+
+function readingRoot(): HTMLElement | undefined {
+  const article = document.querySelector<HTMLElement>('[itemprop~="articleBody"]');
+  if (article) return article;
+  if (isVnExpress) {
+    const story = document.querySelector<HTMLElement>(".main_fck_detail, .fck_detail");
+    if (story) return story;
+  }
+  const main = document.querySelector<HTMLElement>("main, [role=main]") ?? document.body;
+  const stories = main?.querySelectorAll<HTMLElement>("article");
+  return stories?.length === 1 ? stories[0] : main ?? undefined;
+}
 
 function cardKey(language: string, word: string): string {
   return language + ":" + termKey(word);
+}
+
+function usefulTerm(term: PageTerm): boolean {
+  if (term.language !== "en") return true;
+  const words = term.surface.toLowerCase().match(/[\p{L}\p{N}]+(?:['’‑-][\p{L}\p{N}]+)*/gu) ?? [];
+  return words.length <= 6 && words.some((word) => !functionWords.has(word) && /\p{L}/u.test(word));
 }
 
 function install(): void {
@@ -32,200 +53,199 @@ function install(): void {
   let highlights = true;
   let meanings = true;
   let quickAdd = true;
-  const setQuickAddSession = createQuickAdd();
-  const tooltip = createReadingTooltip();
-  let matcher = createMatcher([]);
-  let snapshot: CapturedPage | undefined;
-  let analyzedText = new Map<Text, AnalyzedText>();
   let ai = false;
+  let root: HTMLElement | undefined;
+  let snapshot: ActiveSnapshot | undefined;
+  let matcher = createMatcher([]);
+  let analyzedText = new Map<Text, AnalyzedText>();
   let savedByWord = new Map<string, ReadingCard>();
   let frame: number | undefined;
   const pending = new Set<Text>();
-  const edits = new Set<Text>();
-  const runs = new Map<Text, AnnotatedRun>();
-  const generatedText = new WeakSet<Text>();
-  const annotations = new Map<HTMLElement, () => void>();
-  const observer = new MutationObserver(queueMutations);
+  const annotations = new Map<Text, Part[]>();
+  const layers = new Map<Level | "unsaved", Highlight>(
+    [...Object.keys(LEVEL_LABELS) as Level[], "unsaved" as const].map((level) => [level, new Highlight()]),
+  );
+  const setQuickAddSession = createQuickAdd((text) => savedByWord.get(cardKey(guessLanguage(text), text)));
+  const tooltip = createReadingTooltip();
+  const glosses = createReadingGlosses(function* () {
+    for (const parts of annotations.values()) {
+      for (const part of parts) {
+        if (!part.match.continuation) {
+          const entry = part.target.read();
+          if (entry) yield { range: part.range, meaning: entry.meaningVi };
+        }
+      }
+    }
+  });
+  const resizeObserver = new ResizeObserver(glosses.schedule);
+  const observer = new MutationObserver(onMutations);
 
-  function eligible(node: Text): boolean {
-    return node.isConnected && !generatedText.has(node) && !runs.has(node)
-      && !!node.data.trim() && !!node.parentElement && !node.parentElement.closest(excluded);
+  function entryFor(match: ReadingMatch, text: string): TooltipEntry {
+    const { card, term } = match;
+    const saved = (term && savedByWord.get(cardKey(term.language, term.surface)))
+      ?? savedByWord.get(cardKey(card.language, card.word));
+    return {
+      word: term?.surface ?? text, lemma: term?.lemma ?? card.word, language: card.language,
+      level: saved?.level ?? (term ? term.level : card.level),
+      meaningVi: (term?.meaningVi || (saved ?? card).meaningVi || "").trim(),
+      context: term?.context, slug: saved?.slug, pronunciation: saved?.pronunciation, example: saved?.example,
+    };
   }
 
-  function enqueue(root: Node): void {
-    if (root instanceof Text) {
-      if (eligible(root)) pending.add(root);
+  function eligible(node: Text): boolean {
+    return !!root?.contains(node) && !annotations.has(node) && !!node.data.trim()
+      && !!node.parentElement && !node.parentElement.closest(excluded);
+  }
+
+  function enqueue(node: Node) {
+    if (node instanceof Text) {
+      if (eligible(node)) pending.add(node);
       return;
     }
-    if (!(root instanceof HTMLElement) || root.closest(excluded)) return;
-
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
-      if (node instanceof Element) return node.matches(excluded) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
-      return eligible(node as Text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    if (!(node instanceof HTMLElement) || !root?.contains(node) || node.closest(excluded)) return;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (child) => {
+      if (child instanceof Element) return child.matches(excluded) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      return eligible(child as Text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
     });
     while (walker.nextNode()) pending.add(walker.currentNode as Text);
   }
 
-  function queueMutations(records: MutationRecord[]): void {
+  function addParts(node: Text) {
+    const analyzed = analyzedText.get(node);
+    const matches = ai ? (analyzed?.text === node.data ? analyzed.matches : []) : matcher(node.data);
+    const activeSessionId = sessionId;
+    if (!activeSessionId || !matches.length) return;
+
+    const parts: Part[] = [];
+    for (const match of matches) {
+      const text = node.data.slice(match.start, match.end);
+      const range = document.createRange();
+      range.setStart(node, match.start);
+      range.setEnd(node, match.end);
+      const layer = layers.get(entryFor(match, text).level ?? "unsaved")!;
+      const part: Part = { match, range, layer, target: {
+        sessionId: activeSessionId,
+        read: () => highlights && annotations.get(node)?.includes(part) && root?.contains(node)
+          ? entryFor(match, text) : undefined,
+        bounds: () => {
+          if (annotations.get(node)?.includes(part)) {
+            return [...range.getClientRects()].find((rect) => rect.bottom > 0 && rect.top < innerHeight);
+          }
+        },
+      } };
+      layer.add(range);
+      parts.push(part);
+    }
+    annotations.set(node, parts);
+  }
+
+  function removeParts(node: Text) {
+    for (const part of annotations.get(node) ?? []) part.layer.delete(part.range);
+    annotations.delete(node);
+  }
+
+  function onMutations(records: MutationRecord[]) {
+    if (root && !root.isConnected) {
+      snapshot = undefined;
+      analyzedText.clear();
+      scan();
+      return;
+    }
+    const invalidTerms = new Set<PageTerm>();
+    function invalidate(node: Text) {
+      for (const { term } of analyzedText.get(node)?.matches ?? []) if (term) invalidTerms.add(term);
+      removeParts(node);
+      analyzedText.delete(node);
+    }
     for (const record of records) {
-      if (record.type === "characterData" && record.target instanceof Text) {
-        if (runs.has(record.target)) edits.add(record.target);
-        else enqueue(record.target);
+      if (!root?.contains(record.target)) continue;
+      if (record.target instanceof Text) {
+        invalidate(record.target);
+        enqueue(record.target);
       }
       for (const node of record.addedNodes) enqueue(node);
     }
+    if (records.some((record) => record.removedNodes.length)) {
+      for (const node of annotations.keys()) if (!root?.contains(node)) invalidate(node);
+      for (const node of analyzedText.keys()) if (!root?.contains(node)) invalidate(node);
+    }
+    if (invalidTerms.size) {
+      for (const [node, entry] of analyzedText) {
+        const remaining = entry.matches.filter(({ term }) => !term || !invalidTerms.has(term));
+        if (remaining.length === entry.matches.length) continue;
+        removeParts(node);
+        if (remaining.length) analyzedText.set(node, { ...entry, matches: remaining });
+        else analyzedText.delete(node);
+        enqueue(node);
+      }
+    }
+    tooltip.refresh();
+    glosses.schedule();
     schedule();
   }
 
-  function note(text: string, match: ReadingMatch): HTMLElement {
-    const { card, term, continuation } = match;
-    const ruby = document.createElement("ruby");
-    ruby.dataset.vocaNote = "";
-    if (continuation) ruby.dataset.vocaContinuation = "";
-    const word = document.createElement("mark");
-    word.textContent = text;
-    ruby.append(word);
-    const gloss = continuation ? undefined : document.createElement("rt");
-    if (gloss) {
-      gloss.lang = "vi";
-      ruby.append(gloss);
-    }
-
-    let entry: TooltipEntry;
-    const update = () => {
-      const saved = (term && savedByWord.get(cardKey(term.language, term.surface)))
-        ?? savedByWord.get(cardKey(card.language, card.word));
-      const level = saved?.level ?? (term ? term.level : card.level);
-      const meaningVi = (term?.meaningVi || (saved ?? card).meaningVi || "").trim();
-      entry = {
-        word: term?.surface ?? text, lemma: term?.lemma ?? card.word, language: card.language,
-        level, meaningVi, context: term?.context, slug: saved?.slug,
-        pronunciation: saved?.pronunciation, example: saved?.example,
-      };
-      word.dataset.vocaLevel = level ?? "unsaved";
-      if (highlights) {
-        word.tabIndex = 0;
-        word.setAttribute("role", "button");
-        word.setAttribute("aria-label", entry.word + " · " + (level ? LEVEL_LABELS[level] : "Chưa có trong kho"));
-      } else {
-        word.removeAttribute("tabindex");
-        word.removeAttribute("role");
-        word.removeAttribute("aria-label");
-      }
-      if (gloss) {
-        const characters = Array.from(meaningVi);
-        const visibleText = characters.length <= 80 ? meaningVi : characters.slice(0, 79).join("").trimEnd() + "…";
-        if (gloss.textContent !== visibleText) gloss.textContent = visibleText;
-      }
-      ruby.toggleAttribute("data-voca-hide-highlight", !highlights);
-      ruby.toggleAttribute("data-voca-hide-meaning", !highlights || !meanings || !meaningVi || !gloss);
-    };
-    update();
-    if (sessionId) tooltip.attach(word, () => highlights && word.isConnected ? entry : undefined, sessionId);
-    annotations.set(ruby, update);
-    return ruby;
-  }
-
-  function annotate(node: Text): void {
-    const text = node.data;
-    const analyzed = analyzedText.get(node);
-    const suggested = analyzed?.text === text ? analyzed.matches : [];
-    const local = matcher(text).filter((match) => !suggested.some(({ start, end }) => start < match.end && end > match.start));
-    const matches = [...suggested, ...local].sort((a, b) => a.start - b.start);
-    if (matches.length === 0) return;
-
-    const fragment = document.createDocumentFragment();
-    const prefix = text.slice(0, matches[0].start);
-    let cursor = matches[0].start;
-    for (const match of matches) {
-      if (match.start > cursor) fragment.append(text.slice(cursor, match.start));
-      fragment.append(note(text.slice(match.start, match.end), match));
-      cursor = match.end;
-    }
-    if (cursor < text.length) fragment.append(text.slice(cursor));
-    const inserted = [...fragment.childNodes];
-    for (const entry of inserted) if (entry instanceof Text) generatedText.add(entry);
-    // Keep the page's original Text node so framework updates still target it.
-    runs.set(node, { source: text, prefix, inserted });
-    node.data = prefix;
-    node.after(fragment);
-  }
-
-  function release(anchor: Text, run: AnnotatedRun): void {
-    if (anchor.isConnected && anchor.data === run.prefix) anchor.data = run.source;
-    for (const node of run.inserted) {
-      if (node instanceof HTMLElement) {
-        tooltip.detach(node);
-        annotations.delete(node);
-      }
-      node.remove();
-    }
-    runs.delete(anchor);
-  }
-
-  function watch(): void {
-    observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
-  }
-
-  function schedule(): void {
-    if (!sessionId || frame !== undefined) return;
+  function schedule() {
+    if (frame !== undefined || pending.size === 0) return;
     frame = requestAnimationFrame(() => {
-      queueMutations(observer.takeRecords());
       frame = undefined;
-      observer.disconnect();
-      try {
-        for (const anchor of edits) {
-          const run = runs.get(anchor);
-          if (run && anchor.data !== run.prefix) release(anchor, run);
-          enqueue(anchor);
-        }
-        edits.clear();
-        for (const [anchor, run] of runs) {
-          if (!anchor.isConnected) release(anchor, run);
-        }
-        const limit = performance.now() + 8;
-        for (const node of pending) {
-          pending.delete(node);
-          if (eligible(node)) annotate(node);
-          if (performance.now() >= limit) break;
-        }
-      } finally {
-        watch();
+      const limit = performance.now() + 8;
+      for (const node of pending) {
+        pending.delete(node);
+        if (eligible(node)) addParts(node);
+        if (performance.now() >= limit) break;
       }
-      if (pending.size > 0) schedule();
+      glosses.schedule();
+      schedule();
     });
   }
 
-  function restore(): void {
-    tooltip.hide();
+  function restore() {
     observer.disconnect();
+    resizeObserver.disconnect();
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
+    root = undefined;
     pending.clear();
-    edits.clear();
-    for (const [anchor, run] of runs) release(anchor, run);
+    annotations.clear();
+    for (const layer of layers.values()) layer.clear();
+    tooltip.hide();
+    updateVisibility();
   }
 
-  function indexCards(cards: ReadingCard[]): void {
-    matcher = createMatcher(cards);
-    savedByWord = new Map(cards.map((card) => [cardKey(card.language, card.word), card]));
+  function indexCards() {
+    matcher = createMatcher(vocabulary);
+    savedByWord = new Map(vocabulary.map((card) => [cardKey(card.language, card.word), card]));
   }
 
-  function scan(cards: ReadingCard[]): void {
+  function updateVisibility() {
+    const visible = !!sessionId && !!root && highlights;
+    for (const [level, layer] of layers) {
+      const name = "voca-" + level;
+      if (visible) CSS.highlights.set(name, layer);
+      else if (CSS.highlights.get(name) === layer) CSS.highlights.delete(name);
+    }
+    glosses.show(visible && meanings);
+    tooltip.refresh();
+  }
+
+  function scan() {
     restore();
-    indexCards(cards);
-    if (document.body) enqueue(document.body);
-    watch();
+    indexCards();
+    root = readingRoot();
+    if (!root) return;
+    if (ai) {
+      for (const node of analyzedText.keys()) enqueue(node);
+    } else {
+      enqueue(root);
+    }
+    observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+    resizeObserver.observe(root);
+    if (document.body && document.body !== root) resizeObserver.observe(document.body);
+    updateVisibility();
     schedule();
   }
 
-  function originalText(node: Text): string | undefined {
-    if (generatedText.has(node)) return;
-    const run = runs.get(node);
-    return run?.prefix === node.data ? run.source : node.data;
-  }
-
-  function alignPage(captured: CapturedPage, blocks: AnalyzedSegment[]): Map<Text, AnalyzedText> {
+  function alignPage(captured: ActiveSnapshot, blocks: AnalyzedSegment[]): Map<Text, AnalyzedText> {
     const byNode = new Map<Text, AnalyzedText>();
     for (const block of blocks) {
       const position = captured.positions.get(block.id);
@@ -234,88 +254,170 @@ function install(): void {
         || position.text.slice(block.start, block.start + text.length) !== text) continue;
       for (const term of block.terms) {
         if (!Number.isInteger(term.start) || !Number.isInteger(term.end) || term.start < 0 || term.end <= term.start
-          || term.end > text.length || text.slice(term.start, term.end) !== term.surface) continue;
+          || term.end > text.length || text.slice(term.start, term.end) !== term.surface || !usefulTerm(term)) continue;
         const from = block.start + term.start;
         const to = block.start + term.end;
         const pieces = position.pieces.filter((piece) => from < piece.start + piece.text.length && to > piece.start);
-        if (pieces.some((piece) => !piece.node.isConnected || piece.node.parentElement?.closest(excluded)
-          || originalText(piece.node) !== piece.text)) continue;
+        if (pieces.some(({ node, text }) => !captured.root?.contains(node) || !node.isConnected
+          || node.parentElement?.closest(excluded) || node.data !== text)) continue;
 
         const card: ReadingCard = {
           word: term.lemma, language: term.language, level: term.level ?? "new", meaningVi: term.meaningVi,
         };
         for (const [index, piece] of pieces.entries()) {
-          const matches = byNode.get(piece.node) ?? { text: piece.text, matches: [] };
-          matches.matches.push({
+          const analyzed = byNode.get(piece.node) ?? { text: piece.text, matches: [] };
+          analyzed.matches.push({
             start: Math.max(0, from - piece.start), end: Math.min(piece.text.length, to - piece.start),
             card, term, continuation: index > 0,
           });
-          byNode.set(piece.node, matches);
+          byNode.set(piece.node, analyzed);
         }
       }
     }
     return byNode;
   }
 
-  function refreshAnnotations(): void {
-    for (const update of annotations.values()) update();
-    tooltip.refresh();
+  function appendBatch(batch: Map<Text, AnalyzedText>) {
+    // Two batches may cover different offsets of a single long DOM text node.
+    for (const [node, incoming] of batch) {
+      const previous = analyzedText.get(node);
+      if (previous?.text === incoming.text) {
+        incoming.matches = [...previous.matches, ...incoming.matches].sort((a, b) => a.start - b.start);
+      }
+      removeParts(node);
+      analyzedText.set(node, incoming);
+      enqueue(node);
+    }
+    schedule();
   }
+
+  function partAt(node: Node | null, offset: number, point?: PointerEvent | MouseEvent) {
+    if (!highlights || !(node instanceof Text)) return;
+    return annotations.get(node)?.find(({ range }) => {
+      if (offset < range.startOffset || offset > range.endOffset || !point && offset === range.endOffset) return false;
+      return !point || [...range.getClientRects()].some((rect) => point.clientX >= rect.left && point.clientX <= rect.right
+        && point.clientY >= rect.top && point.clientY <= rect.bottom);
+    });
+  }
+
+  function pointerPart(event: MouseEvent) {
+    if (!sessionId || !highlights || !root || !(event.target instanceof Node) || !root.contains(event.target)) return;
+    const caret = document.caretRangeFromPoint(event.clientX, event.clientY);
+    if (caret) return partAt(caret.startContainer, caret.startOffset, event);
+  }
+
+  document.addEventListener("selectionchange", () => {
+    if (sessionId && !window.getSelection()?.isCollapsed) tooltip.hide();
+  });
+  document.addEventListener("pointermove", (event) => {
+    if (event.target instanceof Element && event.target.closest("[data-voca-tooltip]")) return;
+    if (event.buttons || !window.getSelection()?.isCollapsed) return;
+    const part = pointerPart(event);
+    if (part) tooltip.show(part.target, false);
+    else tooltip.deferHide();
+  }, { passive: true });
+  document.addEventListener("pointerout", (event) => { if (!event.relatedTarget) tooltip.deferHide(); }, { passive: true });
+  document.addEventListener("click", (event) => {
+    if (!event.isTrusted || !window.getSelection()?.isCollapsed) return;
+    const part = pointerPart(event);
+    if (part) tooltip.show(part.target, true);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.defaultPrevented || !event.isTrusted
+      || event.target instanceof Element && event.target.closest(excluded)) return;
+    const selection = window.getSelection();
+    if (!selection?.isCollapsed) return;
+    const part = partAt(selection.focusNode, selection.focusOffset);
+    if (!part) return;
+    event.preventDefault();
+    tooltip.show(part.target, true, true);
+  });
 
   chrome.runtime.onMessage.addListener((message: ReadingRequest, sender, respond: (status: ReadingStatus | PageSnapshot | null) => void) => {
     if (sender.id !== chrome.runtime.id || !message.kind?.startsWith("reading:")) return;
     switch (message.kind) {
-      case "reading:snapshot":
+      case "reading:snapshot": {
         if (message.expectedUrl && location.href !== message.expectedUrl) {
           respond({ error: "page-changed" });
           return;
         }
-        snapshot = capturePage(excluded, originalText, (node) => node instanceof HTMLElement && annotations.has(node));
-        respond(snapshot.response);
+        const { response, ...captured } = capturePage(readingRoot(), excluded);
+        snapshot = "id" in response ? { ...captured, id: response.id } : undefined;
+        respond(response);
+        return;
+      }
+      case "reading:ai-end":
+        if (snapshot?.id === message.snapshotId) snapshot = undefined;
+        respond(null);
         return;
       case "reading:ai-apply":
-        if (!snapshot || !("id" in snapshot.response) || snapshot.response.id !== message.snapshotId || snapshot.url !== location.href) {
+        if (!snapshot || snapshot.id !== message.snapshotId || snapshot.url !== location.href
+          || !snapshot.root?.isConnected || snapshot.root !== readingRoot()) {
           respond(null);
           return;
         }
+        if (snapshot.appliedSession) {
+          if (snapshot.appliedSession !== message.sessionId || sessionId !== message.sessionId || !ai) {
+            respond(null);
+            return;
+          }
+          appendBatch(alignPage(snapshot, message.blocks));
+          break;
+        }
+        if (!message.cards) {
+          respond(null);
+          return;
+        }
+        snapshot.appliedSession = message.sessionId;
         analyzedText = alignPage(snapshot, message.blocks);
-        snapshot = undefined;
         ai = true;
+        highlights = true;
         sessionId = message.sessionId;
         vocabulary = message.cards;
         setQuickAddSession(quickAdd ? sessionId : undefined);
-        scan(vocabulary);
+        scan();
         break;
       case "reading:enable":
         ai = false;
+        highlights = true;
         snapshot = undefined;
         analyzedText.clear();
         sessionId = message.sessionId;
         vocabulary = message.cards;
         setQuickAddSession(quickAdd ? sessionId : undefined);
-        scan(vocabulary);
+        scan();
         break;
       case "reading:upsert":
         if (sessionId === message.sessionId) {
           const card = message.card;
           const key = cardKey(card.language, card.word);
-          if (savedByWord.has(key)) {
-            vocabulary = vocabulary.map((entry) => cardKey(entry.language, entry.word) === key ? card : entry);
-            indexCards(vocabulary);
-            refreshAnnotations();
-          } else {
-            vocabulary = [card, ...vocabulary];
-            scan(vocabulary);
+          const existed = savedByWord.has(key);
+          vocabulary = [card, ...vocabulary.filter((entry) => cardKey(entry.language, entry.word) !== key)];
+          if (!ai && !existed) scan();
+          else {
+            indexCards();
+            for (const parts of annotations.values()) {
+              for (const part of parts) {
+                const layer = layers.get(entryFor(part.match, part.range.toString()).level ?? "unsaved")!;
+                if (layer !== part.layer) {
+                  part.layer.delete(part.range);
+                  layer.add(part.range);
+                  part.layer = layer;
+                }
+              }
+            }
+            glosses.schedule();
+            tooltip.refresh();
           }
         }
         break;
       case "reading:highlights":
         highlights = message.visible;
-        refreshAnnotations();
+        updateVisibility();
         break;
       case "reading:meanings":
         meanings = message.visible;
-        refreshAnnotations();
+        updateVisibility();
         break;
       case "reading:quick-add":
         quickAdd = message.visible;
@@ -329,24 +431,23 @@ function install(): void {
           meanings = true;
           quickAdd = true;
           setQuickAddSession(undefined);
-          matcher = createMatcher([]);
           snapshot = undefined;
           ai = false;
           analyzedText.clear();
-          savedByWord.clear();
+          indexCards();
           restore();
         }
         break;
     }
-    respond({
-      enabled: !!sessionId,
-      highlights,
-      meanings,
-      quickAdd,
-      matches: [...annotations.keys()].filter((ruby) => !ruby.hasAttribute("data-voca-continuation")).length,
-      scanning: pending.size > 0,
-      ai,
-    });
+    let matches = 0;
+    for (const parts of annotations.values()) {
+      for (const { match } of parts) if (!match.continuation) matches++;
+    }
+    respond({ enabled: !!sessionId, highlights, meanings, quickAdd, matches, scanning: pending.size > 0, ai });
+    // The toolbar, side panel and inline actions can all change the same tab.
+    if (message.kind !== "reading:status" && (message.kind !== "reading:upsert" || sessionId === message.sessionId)) {
+      void chrome.runtime.sendMessage({ kind: "reading:changed" }).catch(() => {});
+    }
   });
 }
 

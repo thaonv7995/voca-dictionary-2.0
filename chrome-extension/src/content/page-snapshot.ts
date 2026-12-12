@@ -14,52 +14,30 @@ export interface BlockPosition {
 export interface CapturedPage {
   response: PageSnapshot;
   url: string;
+  root?: HTMLElement;
   positions: Map<number, BlockPosition>;
 }
 
 const paragraphs = "p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption,div,section,article,main";
-const overlays = "[data-voca-tooltip], [data-voca-quick-add]";
+const overlays = "[data-voca-tooltip], [data-voca-quick-add], [data-voca-glosses]";
 
-function serializePage(
-  id: string, markers: Map<Node, number>, source: (node: Text) => string | undefined, isAnnotation: (node: Element) => boolean,
-): string {
-  const original = document.documentElement;
-  const copy = original.cloneNode(true) as HTMLElement;
-  const originalWalker = document.createTreeWalker(original, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-  const copyWalker = document.createTreeWalker(copy, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-  const changes: Array<() => void> = [];
-  while (originalWalker.nextNode() && copyWalker.nextNode()) {
-    const node = originalWalker.currentNode as Element | Text;
-    const clone = copyWalker.currentNode as Element | Text;
-    const group = markers.get(node);
-    if (node instanceof Text && clone instanceof Text) {
-      const text = source(node);
-      if (text === undefined) changes.push(() => clone.remove());
-      else if (text !== node.data) changes.push(() => { clone.data = text; });
-    } else if (node instanceof Element && (isAnnotation(node) || node.matches(overlays))) {
-      changes.push(() => clone.remove());
-    }
-    if (group !== undefined) {
-      changes.push(() => {
-        clone.before(document.createComment("voca:" + id + ":" + group));
-        if (clone instanceof Text) clone.after(document.createComment("voca:" + id + ":end"));
-      });
-    }
+// Keep the existing marker protocol. DOM position data stays in this tab.
+export function serializePage(id: string, positions: Map<number, BlockPosition>): string {
+  const parts: string[] = [];
+  for (const [group, position] of positions) {
+    if (!position.text.trim()) continue;
+    const text = position.text.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;").replaceAll("\r", "&#13;");
+    parts.push("<!--voca:" + id + ":" + group + "-->", text, "<!--voca:" + id + ":end-->");
   }
-  for (const change of changes) change();
-  const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
-  return doctype + copy.outerHTML;
+  return "<body>" + parts.join("") + "</body>";
 }
 
-export function capturePage(
-  excluded: string, source: (node: Text) => string | undefined, isAnnotation: (node: Element) => boolean,
-): CapturedPage {
+export function capturePage(root: HTMLElement | undefined, excluded: string): CapturedPage {
   const positions = new Map<number, BlockPosition>();
   const url = location.href;
-  const root = document.body;
   if (!root) return { response: { error: "empty" }, positions, url };
 
-  const markers = new Map<Node, number>();
   let paragraph: Element | null = null;
   let group: BlockPosition | undefined;
   let total = 0;
@@ -73,7 +51,7 @@ export function capturePage(
   // Stop a phrase at a block boundary, but let text continue across inline markup.
   while (walker.nextNode()) {
     const node = walker.currentNode as Text | HTMLBRElement;
-    const text = node instanceof Text ? source(node) : "\n";
+    const text = node instanceof Text ? node.data : "\n";
     if (!text) continue;
     const parent = node.parentElement?.closest(paragraphs) ?? root;
     if (!group || paragraph !== parent) {
@@ -85,16 +63,15 @@ export function capturePage(
     if (total > MAX_PAGE_LENGTH) return { response: { error: "too-large" }, positions: new Map(), url };
     if (node instanceof Text) group.pieces.push({ node, text, start: group.text.length });
     group.text += text;
-    markers.set(node, positions.size - 1);
   }
   if (![...positions.values()].some(({ text }) => text.trim())) {
     return { response: { error: "empty" }, positions: new Map(), url };
   }
 
   const id = crypto.randomUUID();
-  const html = serializePage(id, markers, source, isAnnotation);
+  const html = serializePage(id, positions);
   if (html.length > MAX_PAGE_HTML_BYTES || new TextEncoder().encode(html).length > MAX_PAGE_HTML_BYTES) {
     return { response: { error: "html-too-large" }, positions: new Map(), url };
   }
-  return { response: { id, html }, positions, url };
+  return { response: { id, html }, positions, url, root };
 }

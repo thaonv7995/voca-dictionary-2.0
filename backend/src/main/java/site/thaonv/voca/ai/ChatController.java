@@ -15,6 +15,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import site.thaonv.voca.ai.AiConfigResolver.LlmConfig;
+import site.thaonv.voca.common.ApiException;
 import site.thaonv.voca.user.UserPrincipal;
 
 import java.util.LinkedHashMap;
@@ -142,6 +143,7 @@ public class ChatController {
 
     /** A human-readable reason for an upstream LLM failure. */
     private static String llmErrorMessage(Throwable error) {
+        if (error instanceof ApiException api) return "⚠️ " + api.getMessage();
         if (error instanceof WebClientResponseException w) {
             int s = w.getStatusCode().value();
             if (s == 401 || s == 403) {

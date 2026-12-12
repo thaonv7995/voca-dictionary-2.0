@@ -33,6 +33,28 @@ class ReadingPageTest {
     }
 
     @Test
+    void decodesCompactSnapshotsAndKeepsOffsetsInOriginalGroups() {
+        String html = "<body>" + marked(4, "  你好 &amp; &lt;article&gt;\nTea 🪴")
+                + marked(9, "Hello world.") + "</body>";
+        var batch = ReadingPage.batches(SNAPSHOT, html).getFirst();
+        assertEquals(2, batch.size());
+        assertEquals(4, batch.getFirst().groupId());
+        assertEquals(2, batch.getFirst().start());
+        assertEquals("你好 & <article>\nTea 🪴", batch.getFirst().block().text());
+        assertEquals(9, batch.getLast().groupId());
+    }
+
+    @Test
+    void packsUpToTwoThousandCharactersPerPageBatch() {
+        String html = "<body>" + marked(1, "a".repeat(1_200)) + marked(2, "b".repeat(800))
+                + marked(3, "c") + "</body>";
+        var batches = ReadingPage.batches(SNAPSHOT, html);
+        assertEquals(2, batches.size());
+        assertEquals(2, batches.getFirst().size());
+        assertEquals(3, batches.getLast().getFirst().groupId());
+    }
+
+    @Test
     void keepsUtf16OffsetsAndBatchLimits() {
         String longText = "a".repeat(1499) + "🪴 " + "A sentence. ".repeat(300);
         String html = "<p>" + marked(0, longText) + "</p>" + IntStream.rangeClosed(1, 90)

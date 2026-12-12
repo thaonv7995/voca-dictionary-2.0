@@ -7,6 +7,7 @@ import site.thaonv.voca.card.CardRepository;
 import site.thaonv.voca.common.ApiException;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -33,7 +34,7 @@ class PageAnalysisServiceTest {
         known.setWord("look forward to");
         known.setLevel("known");
         when(cards.findByOwnerIdOrderByCreatedAtDesc(77L)).thenReturn(List.of(known));
-        when(llm.complete(eq(llmConfig), anyList())).thenReturn("""
+        when(llm.complete(eq(llmConfig), anyList(), eq(LlmClient.DEFAULT_TIMEOUT))).thenReturn("""
                 {"blocks":[{"id":3,"chunks":[
                   {"text":"We looked forward to the launch","terms":[
                     {"surface":"looked forward to","lemma":"look forward to","meaningVi":"mong chờ"},
@@ -65,7 +66,7 @@ class PageAnalysisServiceTest {
                   {"text":"A second renewal feels new.","terms":[{"surface":"new"}]}
                 ]}]}
                 """;
-        var terms = service.interpret(List.of(new PageAnalysisService.Block(1, paragraph)), output, List.of())
+        var terms = service.interpret(List.of(new PageAnalysisService.Block(1, paragraph)), output, Map.of())
                 .blocks().getFirst().terms();
         assertEquals(List.of(paragraph.indexOf("new."), paragraph.lastIndexOf("new.")),
                 terms.stream().map(PageAnalysisService.Term::start).toList());
@@ -76,10 +77,10 @@ class PageAnalysisServiceTest {
         var inputs = List.of(new PageAnalysisService.Block(1, "A word."), new PageAnalysisService.Block(2, "A second line."));
         var parsed = service.interpret(inputs, """
                 {"blocks":[{"id":2,"chunks":[]}]}
-                """, List.of());
+                """, Map.of());
         assertEquals(List.of(new PageAnalysisService.AnalyzedBlock(1, List.of()),
                 new PageAnalysisService.AnalyzedBlock(2, List.of())), parsed.blocks());
-        assertThrows(ApiException.class, () -> service.interpret(inputs, "{}", List.of()));
+        assertThrows(ApiException.class, () -> service.interpret(inputs, "{}", Map.of()));
         assertThrows(ApiException.class, () -> service.analyze(77L, List.of(new PageAnalysisService.Block(1, "a".repeat(1501)))));
     }
 }
