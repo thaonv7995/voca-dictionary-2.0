@@ -1,6 +1,12 @@
 import { shuffleItems } from "./utils";
 import type { ReadingFormat } from "./types";
 import type { CardLanguage } from "../data/schema";
+import { genericLanguage, readingAid, type LanguageInfo } from "../data/languages";
+
+function lengthRange(info: LanguageInfo, characters: [number, number], words: [number, number]): string {
+  const [from, to] = info.countsCharacters ? characters : words;
+  return `${from}-${to} ${info.countsCharacters ? "characters" : "words"}`;
+}
 
 export function drillPrompt(
   targetVocabularyIndex: string[],
@@ -33,6 +39,42 @@ export function drillPrompt(
       "One choice must be the answer. The other choices must be realistic distractors based on character, sound, pinyin, or meaning.",
       "Randomize the answer position across A/B/C/D.",
       "The explanation must be warm and helpful in Vietnamese, including Chinese characters, Pinyin with tone marks, and Sino-Vietnamese (âm Hán Việt) where helpful.",
+      "whyWrong must briefly explain why each wrong choice is wrong in friendly Vietnamese.",
+      "Set targetWord to the exact tested answer when possible, testedSkill to a short skill label, and difficulty to easy or medium.",
+      "Prefer the currently selected word as answer if it can make a good question. Otherwise choose any good target from targetVocabularyIndex.",
+      "Return NDJSON only: each line must be one compact JSON object for one drill.",
+      "Each line shape: {\"kind\":\"scenario|rescue|collocation|error_spotting|trap|reverse\",\"trapType\":\"...\",\"targetWord\":\"...\",\"testedSkill\":\"...\",\"difficulty\":\"easy|medium|hard\",\"title\":\"...\",\"instruction\":\"...\",\"scenario\":\"...\",\"choices\":[\"...\"],\"answer\":\"...\",\"explanation\":\"...\",\"whyWrong\":{\"choice\":\"reason\"}}.",
+      "Do not wrap the lines in an array. Do not use markdown.",
+      selectedWord ? `Currently selected word: ${selectedWord}` : "No selected word.",
+      `Target vocabulary index JSON: ${JSON.stringify(targetVocabularyIndex)}`,
+    ].join("\n");
+  }
+
+  const other = genericLanguage(language);
+  if (other) {
+    const name = other.nameEn;
+    return [
+      `You are creating ${count} friendly everyday ${name} vocabulary practice questions for a Vietnamese learner.`,
+      "This is for practical learning (daily life, food, travel, work, casual communication), not a high-stress exam.",
+      "Use targetVocabularyIndex as the active learning context and the full list of allowed target answers.",
+      `For wrong choices and supporting context, create plausible ${name} distractors (similar spelling, similar sound, near-synonyms, common mix-ups) yourself when the target list is small.`,
+      `Active context: ${contextDescription}.`,
+      "The targetVocabularyIndex is ordered by learning priority: new and learning words first, mastered words last. Prefer earlier unmastered words.",
+      weaknessContext,
+      `Use exact ${name} words or phrases from targetVocabularyIndex as correct answers whenever possible.`,
+      "Do not make every A/B/C/D choice come only from targetVocabularyIndex when it has fewer than 4 items.",
+      "Each question must be unique and use a different target answer if possible.",
+      "Mix these practice kinds across the batch: scenario, rescue, collocation, error_spotting, trap, reverse.",
+      `scenario: a practical daily life / travel / work situation written in ${name}, asking which word fits.`,
+      "rescue: a sentence that sounds awkward or slightly incorrect, asking the learner to pick the natural word/phrase.",
+      "collocation: pick the word that naturally completes a common collocation or fixed phrase.",
+      `error_spotting: show a short ${name} sentence with one wrong word. The 4 choices are words from the sentence, and the answer is the wrong one.`,
+      "trap: test a common confusion such as similar-looking words, similar sounds, false friends for Vietnamese learners, wrong particle/preposition, or wrong word form.",
+      `reverse: give a clear Vietnamese meaning and ask the learner to pick the matching ${name} word.`,
+      `Return exactly 4 choices written in ${other.writing} for all questions.`,
+      "One choice must be the answer. The other choices must be realistic distractors based on spelling, sound, or meaning.",
+      "Randomize the answer position across A/B/C/D.",
+      `The explanation must be warm and helpful in Vietnamese, quoting the ${name} words${readingAid(other)}.`,
       "whyWrong must briefly explain why each wrong choice is wrong in friendly Vietnamese.",
       "Set targetWord to the exact tested answer when possible, testedSkill to a short skill label, and difficulty to easy or medium.",
       "Prefer the currently selected word as answer if it can make a good question. Otherwise choose any good target from targetVocabularyIndex.",
@@ -114,6 +156,34 @@ export function readingPrompt(
     ].join("\n");
   }
 
+  const other = genericLanguage(language);
+  if (other) {
+    const name = other.nameEn;
+    return [
+      `You are creating one ${name} reading ${isGapFill ? "gap-fill" : "full passage"} practice for a vocabulary learning app used by Vietnamese learners.`,
+      "Use targetVocabularyIndex as the active learning context and target vocabulary source.",
+      `For wrong choices and related vocabulary, create plausible ${name} distractors yourself when the target list is small.`,
+      `Active context: ${contextDescription}.`,
+      "The targetVocabularyIndex is ordered by learning priority: new and learning words first, mastered words last. Prefer earlier unmastered words for target vocabulary.",
+      weaknessContext,
+      `Create a realistic and interesting ${name} reading passage written in ${other.writing} (topics: daily life, culture, education, technology, work).`,
+      isGapFill
+        ? `Gap-fill passage: create a passage of ${lengthRange(other, [120, 180], [90, 140])} with 3-6 numbered blanks formatted exactly as [1] _____, [2] _____, [3] _____, etc. Each blank tests vocabulary in context.`
+        : `Full passage: create a ${name} reading passage of ${lengthRange(other, [200, 350], [160, 280])}. Mix question types: True/False/Not Given, multiple choice (4 choices). Ask 3-6 questions.`,
+      isGapFill ? "Create 3-6 questions, one for each blank." : "Create 3-6 questions. Mix question types when possible.",
+      `For multiple choice questions, use exactly 4 answer choices in ${name} and one correct answer.`,
+      "For True/False/Not Given questions, choices must be exactly [\"True\", \"False\", \"Not Given\"] or [\"Đúng\", \"Sai\", \"Không đề cập\"].",
+      "Use exact words or phrases from targetVocabularyIndex for correct answers whenever possible.",
+      `Questions, prompts, and explanations should be in Vietnamese, quoting ${name} words${readingAid(other)} when useful.`,
+      isGapFill
+        ? `Return JSON only in this exact shape: {\"type\":\"reading_context\",\"format\":\"part6\",\"documentType\":\"${other.code}_passage\",\"title\":\"...\",\"passage\":[\"...\"],\"questions\":[{\"blank\":1,\"prompt\":\"...\",\"choices\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation\":\"...\"}],\"targetWords\":[\"...\"]}.`
+        : `Return JSON only in this exact shape: {\"type\":\"reading_context\",\"format\":\"part7\",\"documentType\":\"${other.code}_passage\",\"title\":\"...\",\"passage\":[\"paragraph lines...\"],\"questions\":[{\"questionType\":\"multiple_choice|true_false_not_given|summary_completion\",\"prompt\":\"...\",\"choices\":[\"...\"],\"answer\":\"...\",\"explanation\":\"...\"}],\"targetWords\":[\"...\"]}.`,
+      "Do not use markdown. Do not include extra text outside JSON.",
+      selectedWord ? `Currently selected word: ${selectedWord}` : "No selected word.",
+      `Target vocabulary index JSON: ${JSON.stringify(shuffleItems(targetVocabularyIndex))}`,
+    ].join("\n");
+  }
+
   return [
     `You are creating one IELTS Academic Reading ${isGapFill ? "gap-fill" : "full passage"} practice for a vocabulary learning app.`,
     "Use targetVocabularyIndex as the active learning context and target vocabulary source.",
@@ -162,6 +232,26 @@ export function articlePracticePrompt(
       "Each question must have exactly 4 plausible choices and one correct answer.",
       "Add vocabularyNotes for the target words used in the passage with Vietnamese meaning and Pinyin.",
       "Return JSON only in this exact shape: {\"type\":\"article_practice\",\"title\":\"...\",\"documentType\":\"chinese_article\",\"passage\":[\"paragraph 1\",\"paragraph 2\"],\"targetWords\":[\"...\"],\"questions\":[{\"prompt\":\"...\",\"choices\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation\":\"...\"}],\"vocabularyNotes\":[{\"word\":\"...\",\"meaningVi\":\"...\",\"contextMeaning\":\"...\"}]}.",
+      "Do not use markdown. Do not include extra text outside JSON.",
+      selectedWord ? `Currently selected word: ${selectedWord}` : "No selected word.",
+      `Target vocabulary index JSON: ${JSON.stringify(shuffleItems(targetVocabularyIndex))}`,
+    ].join("\n");
+  }
+
+  const other = genericLanguage(language);
+  if (other) {
+    const name = other.nameEn;
+    return [
+      `You are creating one short ${name} article practice set for a vocabulary learning app used by Vietnamese learners.`,
+      `This is a focused reading article written in ${other.writing} that teaches vocabulary in context.`,
+      `Active context: ${contextDescription}.`,
+      "Use targetVocabularyIndex as the target vocabulary source.",
+      weaknessContext,
+      `Use 3-5 target ${name} words naturally in an interesting short article (${lengthRange(other, [150, 250], [110, 180])}).`,
+      `Create 3-5 questions across vocabulary-in-context, main purpose, and inference. Questions and explanations should be in Vietnamese, quoting ${name} words${readingAid(other)}.`,
+      "Each question must have exactly 4 plausible choices and one correct answer.",
+      `Add vocabularyNotes for the target words used in the passage, with the Vietnamese meaning in meaningVi and the ${other.readingLabel} plus usage in contextMeaning.`,
+      `Return JSON only in this exact shape: {\"type\":\"article_practice\",\"title\":\"...\",\"documentType\":\"${other.code}_article\",\"passage\":[\"paragraph 1\",\"paragraph 2\"],\"targetWords\":[\"...\"],\"questions\":[{\"prompt\":\"...\",\"choices\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation\":\"...\"}],\"vocabularyNotes\":[{\"word\":\"...\",\"meaningVi\":\"...\",\"contextMeaning\":\"...\"}]}.`,
       "Do not use markdown. Do not include extra text outside JSON.",
       selectedWord ? `Currently selected word: ${selectedWord}` : "No selected word.",
       `Target vocabulary index JSON: ${JSON.stringify(shuffleItems(targetVocabularyIndex))}`,

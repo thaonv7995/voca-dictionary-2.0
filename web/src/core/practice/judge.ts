@@ -1,5 +1,6 @@
 import type { PracticeQualityReport } from "./quality";
 import type { CardLanguage } from "../data/schema";
+import { genericLanguage, readingAid } from "../data/languages";
 
 export type RevisePracticeKind = "drill_ndjson" | "reading_context" | "article_practice" | "speaking_practice";
 
@@ -19,14 +20,19 @@ export function revisePracticePrompt(
           : "Return JSON only using the reading_context schema. Keep type, format, documentType, title, passage or documents, questions, and targetWords.";
 
   const isChinese = language === "zh-CN";
+  const other = genericLanguage(language);
 
   return [
     isChinese
       ? "You are a Chinese (Hán ngữ / HSK) practice quality judge and reviser."
-      : "You are an IELTS practice quality judge and reviser.",
+      : other
+        ? `You are a ${other.nameEn} practice quality judge and reviser.`
+        : "You are an IELTS practice quality judge and reviser.",
     isChinese
       ? "Revise the draft so it is realistic, grammatically correct, and useful for Chinese learners."
-      : "Revise the draft so it is realistic, grammatically correct, and useful for IELTS learners.",
+      : other
+        ? `Revise the draft so it is realistic, grammatically correct ${other.nameEn} written in ${other.writing}, and useful for Vietnamese learners.`
+        : "Revise the draft so it is realistic, grammatically correct, and useful for IELTS learners.",
     "Fix these quality issues:",
     ...report.issues.slice(0, 10).map((issue) => `- ${issue}`),
     "Requirements:",
@@ -34,7 +40,9 @@ export function revisePracticePrompt(
     "- Use plausible distractors, not obviously unrelated choices.",
     isChinese
       ? "- Explanations must teach the trap or usage briefly in Vietnamese with Chinese characters and Pinyin when useful."
-      : "- Explanations must teach the trap briefly in English with Vietnamese support when useful.",
+      : other
+        ? `- Explanations must teach the trap or usage briefly in Vietnamese, quoting ${other.nameEn} words${readingAid(other)} when useful.`
+        : "- Explanations must teach the trap briefly in English with Vietnamese support when useful.",
     "- Do not add markdown or commentary.",
     targetShape,
     "Draft:",

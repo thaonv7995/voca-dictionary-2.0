@@ -2,6 +2,7 @@ package site.thaonv.voca.settings;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import site.thaonv.voca.common.ApiException;
 
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -24,7 +26,7 @@ class SettingsServiceTest {
     private final SettingsService service = new SettingsService(repo, cipher);
 
     private static SettingsService.UpdateSettingsRequest keys(String llmKey, String ttsKey) {
-        return new SettingsService.UpdateSettingsRequest(null, llmKey, null, null, ttsKey, null, null, null);
+        return new SettingsService.UpdateSettingsRequest(null, llmKey, null, null, ttsKey, null, null, null, null);
     }
 
     @Test
@@ -96,5 +98,30 @@ class SettingsServiceTest {
         assertEquals(false, service.toSafeDto(s).get("hasLlmKey"));
         service.sealStoredKeys();
         verify(repo, never()).save(any());
+    }
+
+    @Test
+    void learningLanguagesAreUnsetUntilChosenThenStoredAsCanonicalCodes() {
+        UserSettings existing = new UserSettings();
+        existing.setUserId(7L);
+        when(repo.findById(7L)).thenReturn(Optional.of(existing));
+
+        assertNull(service.toSafeDto(existing).get("learningLanguages"));
+
+        Map<String, Object> dto = service.update(7L, new SettingsService.UpdateSettingsRequest(
+                null, null, null, null, null, null, null, null, List.of("ja-JP", "en", "ja", "zh")));
+        assertEquals(List.of("ja", "en", "zh-CN"), dto.get("learningLanguages"));
+
+        // Other clients that do not know the field leave the choice untouched.
+        service.update(7L, keys(null, null));
+        assertEquals(List.of("ja", "en", "zh-CN"), existing.getLearningLanguages());
+    }
+
+    @Test
+    void learningLanguagesNeedAtLeastOneSupportedLanguage() {
+        when(repo.findById(7L)).thenReturn(Optional.empty());
+        ApiException e = assertThrows(ApiException.class, () -> service.update(7L,
+                new SettingsService.UpdateSettingsRequest(null, null, null, null, null, null, null, null, List.of("klingon"))));
+        assertEquals("LEARNING_LANGUAGES_REQUIRED", e.getCode());
     }
 }

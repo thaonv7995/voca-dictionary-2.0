@@ -4,11 +4,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import site.thaonv.voca.card.Languages;
+import site.thaonv.voca.common.ApiException;
+
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @Service
@@ -84,6 +89,8 @@ public class SettingsService {
         m.put("hasTtsKey", ttsApiKey(s) != null);
         m.put("voices", s.getVoices());
         m.put("featureFlags", s.getFeatureFlags());
+        // null = the user has not picked yet, so clients ask on first use.
+        m.put("learningLanguages", s.getLearningLanguages());
         return m;
     }
 
@@ -102,6 +109,14 @@ public class SettingsService {
         }
         if (req.voices() != null) s.setVoices(req.voices());
         if (req.featureFlags() != null) s.setFeatureFlags(req.featureFlags());
+        if (req.learningLanguages() != null) {
+            List<String> codes = Languages.canonicalCodes(req.learningLanguages());
+            if (codes.isEmpty()) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "LEARNING_LANGUAGES_REQUIRED",
+                        "Choose at least one supported language: " + Languages.supportedCodes() + ".");
+            }
+            s.setLearningLanguages(codes);
+        }
         s.setUpdatedAt(Instant.now());
         repo.save(s);
         return toSafeDto(s);
@@ -110,7 +125,7 @@ public class SettingsService {
     public record UpdateSettingsRequest(
             String llmBaseUrl, String llmApiKey, String llmModel,
             String ttsBaseUrl, String ttsApiKey, String ttsModel,
-            Map<String, Object> voices, Map<String, Object> featureFlags) {
+            Map<String, Object> voices, Map<String, Object> featureFlags, List<String> learningLanguages) {
     }
 
     private static String blankToNull(String v) {

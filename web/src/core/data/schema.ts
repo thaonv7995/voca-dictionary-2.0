@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { normalizeLanguage } from "./languages";
 import { visibleTags } from "./tags";
 
-export type CardLanguage = "en" | "zh-CN";
+export type { CardLanguage } from "./languages";
 
 export const cardSchema = z.object({
   word: z.string().min(1),
-  language: z.enum(["en", "zh-CN"]).catch("en"),
+  language: z.unknown().transform((value) => normalizeLanguage(value)),
   slug: z.string().optional(),
   file: z.string().min(1),
   pronunciation: z.string().optional(),

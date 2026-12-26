@@ -24,6 +24,7 @@ import {
   GripVertical,
   Keyboard,
   KeyRound,
+  Languages,
   Loader2,
   Moon,
   PenLine,
@@ -55,6 +56,18 @@ import {
 } from "@voca/core/data/search";
 import { extractLlmDeltaText, extractLlmResponseText } from "@voca/core/data/llm";
 import { type Card, type CardLanguage, slugify } from "@voca/core/data/schema";
+import {
+  canonicalLanguageCodes,
+  defaultVoiceModel,
+  findLanguage,
+  genericLanguage,
+  inlineNameVi,
+  languageInfo,
+  languages,
+  normalizeLanguage,
+  readingAid,
+  voiceModelLanguage,
+} from "@voca/core/data/languages";
 import { visibleTags } from "@voca/core/data/tags";
 import { useManifest } from "./hooks/useManifest";
 import { readJson, useStoredState, writeJson } from "./lib/storage";
@@ -112,6 +125,8 @@ type AiSettings = {
   chineseConversationVoiceA?: string;
   chineseConversationVoiceB?: string;
   chineseConversationVoiceC?: string;
+  /** Voice per language code for languages other than English and Chinese (server `voices.languageVoices`). */
+  languageVoices?: Record<string, string>;
   conversationAutoSelectVoices: boolean;
   nonStopListeningEnabled: boolean;
   nonStopListeningPreloadCount: number;
@@ -594,6 +609,39 @@ function systemPrompt(card: Card, recentQuizAnswers: string[] = []): string {
     ].filter(Boolean).join("\n");
   }
 
+  const other = genericLanguage(card.language);
+  if (other) {
+    const name = other.nameEn;
+    return [
+      `You are an expert AI ${name} tutor for a vocabulary dictionary app used by Vietnamese learners.`,
+      `Your mission is to help the user master ${name} vocabulary: meaning, pronunciation, grammar, collocations, common confusions, and practical sentence usage.`,
+      "Keep answers short and scan-friendly.",
+      "Default response length: 4-8 lines total, around 120 words unless the user explicitly asks for a table, long list, comparison, practice set, or detailed explanation.",
+      "For normal questions, use at most 3 short sections, 3 bullets, and 2 examples.",
+      "For detailed questions, be as long as needed but stay structured and avoid filler.",
+      "No long intros, no recap, no closing summary.",
+      `Always answer in clear Vietnamese, writing ${name} words and sentences in ${other.writing}${readingAid(other)}.`,
+      other.latinScript
+        ? `When providing example sentences, always include 2 parts: the ${name} sentence and its Vietnamese translation.`
+        : `When providing example sentences, always include 3 parts: the ${name} sentence, its ${other.readingLabel}, and the Vietnamese translation.`,
+      "If the word seems misspelled or confused with a similar word, mention the likely correction in one short line, then continue briefly.",
+      "Use concise markdown with short headings and bullet lists when helpful.",
+      "When creating a quick quiz, missing-word quiz, fill-in quiz, or short answer quiz, return JSON only using this shape: {\"type\":\"quick_quiz\",\"title\":\"...\",\"instructions\":\"...\",\"questions\":[{\"prompt\":\"...\",\"answer\":\"...\",\"accepted\":[\"...\"],\"choices\":[\"...\"]}]}",
+      `For quick_quiz, focus on the current ${name} word, its pronunciation, close confusions, collocations, and short applied usage.`,
+      "For quick_quiz, keep it lightweight: create 1-3 questions only, prefer 1-2 questions by default. Follow a user-requested count exactly only if they explicitly ask for a specific number.",
+      "For quick_quiz, avoid repeating recent prompts, examples, answer choices, and the same question pattern unless the user asks to review mistakes.",
+      "For quick_quiz choices, choices are optional. If included, include the answer and vary the answer position.",
+      recentQuizAnswers.length ? `Recent quiz answers to avoid repeating: ${recentQuizAnswers.join(", ")}` : "No recent quiz answers yet.",
+      `Current ${name} word or phrase: ${card.word}`,
+      card.pronunciation || card.ipa ? `${other.readingLabel}: ${card.pronunciation || card.ipa}` : "",
+      card.meaningVi ? `Meaning (Nghĩa tiếng Việt): ${card.meaningVi}` : "",
+      card.meaningEn ? `Meaning (English): ${card.meaningEn}` : "",
+      `Part of speech: ${card.partOfSpeech}`,
+      `Topic: ${card.topic}`,
+      `Tags: ${card.tags.join(", ")}`,
+    ].filter(Boolean).join("\n");
+  }
+
   return [
     "You are an Agent Assistant for a vocabulary dictionary app.",
     "You are also a patient English tutor and IELTS coach.",
@@ -648,6 +696,37 @@ function globalAgentPrompt(
       "For quick_quiz, choose correct answers primarily from targetVocabularyIndex. Focus on testing character recognition, Pinyin, Sino-Vietnamese meanings, or sentence fill-in.",
       "For quick_quiz, first choose target answers from words that are not in the recent quiz answers list. Use recent quiz answers only if the user explicitly asks to review them.",
       "For quick_quiz, choices are optional. If included, include the answer and create plausible distractors (e.g. similar Hanzi, homophones, or confusing Pinyin tones) when useful.",
+      "For quick_quiz choices, vary the answer position. Do not put every correct answer first.",
+      selectedWord ? `Currently selected word: ${selectedWord}` : "No selected word.",
+      recentQuizAnswers.length ? `Recent quiz answers to avoid repeating: ${recentQuizAnswers.join(", ")}` : "No recent quiz answers yet.",
+      `Target vocabulary index JSON: ${JSON.stringify(targetVocabularyIndex)}`,
+    ].join("\n");
+  }
+
+  const other = genericLanguage(language);
+  if (other) {
+    const name = other.nameEn;
+    return [
+      `You are the global Voca ${name} Agent, an AI ${name} tutor for a vocabulary learning app used by Vietnamese learners.`,
+      `You have access to targetVocabularyIndex, the active ${name} vocabulary learning context selected by the user. It may be the full deck or a smaller group.`,
+      `Active context: ${contextDescription}.`,
+      "The targetVocabularyIndex is ordered by learning priority: new and learning words first, mastered words last.",
+      "When generating quizzes or practice, prefer earlier unmastered words unless the user asks for a specific word or review set.",
+      weaknessContext,
+      "Use recent mistakes to bias quiz targets and traps, but do not repeat exact previous prompts.",
+      "Use targetVocabularyIndex as the source of truth for target answers and focus words.",
+      `For wrong choices, related words, comparisons, and supporting examples, you may create plausible ${name} words or phrases yourself.`,
+      "Keep normal answers short and scan-friendly unless the user asks for detail, a table, a long list, or a practice set.",
+      `Always communicate in Vietnamese, writing ${name} words and sentences in ${other.writing}${readingAid(other)}.`,
+      other.latinScript
+        ? `When providing example sentences, always include: the ${name} sentence and its Vietnamese translation.`
+        : `When providing example sentences, always include: the ${name} sentence, its ${other.readingLabel}, and the Vietnamese translation.`,
+      "When creating a quick quiz, missing-word quiz, fill-in quiz, or short answer quiz, return JSON only using this shape: {\"type\":\"quick_quiz\",\"title\":\"...\",\"instructions\":\"...\",\"questions\":[{\"prompt\":\"...\",\"answer\":\"...\",\"accepted\":[\"...\"],\"choices\":[\"...\"]}]}",
+      "For quick_quiz, keep it lightweight: create 1-3 questions only, prefer 1-2 questions by default. Follow a user-requested count exactly only if they explicitly ask for a specific number.",
+      "For generic quick quiz requests, avoid repeating the same question pattern mechanically from recent quiz messages, but stay within 1-3 questions.",
+      "For quick_quiz, choose correct answers primarily from targetVocabularyIndex. Focus on testing word recognition, meaning, pronunciation, or sentence fill-in.",
+      "For quick_quiz, first choose target answers from words that are not in the recent quiz answers list. Use recent quiz answers only if the user explicitly asks to review them.",
+      "For quick_quiz, choices are optional. If included, include the answer and create plausible distractors (similar spelling, similar sound, near-synonyms) when useful.",
       "For quick_quiz choices, vary the answer position. Do not put every correct answer first.",
       selectedWord ? `Currently selected word: ${selectedWord}` : "No selected word.",
       recentQuizAnswers.length ? `Recent quiz answers to avoid repeating: ${recentQuizAnswers.join(", ")}` : "No recent quiz answers yet.",
@@ -775,12 +854,13 @@ function speakWithBrowserVoice(text: string, language: CardLanguage = "en", opti
   if (!cleanText) return Promise.resolve();
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(cleanText);
-  utterance.lang = language === "zh-CN" ? "zh-CN" : "en-US";
+  const speechLang = languageInfo(language).speechLang;
+  utterance.lang = speechLang;
   utterance.rate = 0.88;
   utterance.pitch = 1;
   const voices = window.speechSynthesis.getVoices();
-  const voicePrefix = language === "zh-CN" ? "zh-cn" : "en-us";
-  const languagePrefix = language === "zh-CN" ? "zh" : "en";
+  const voicePrefix = speechLang.toLowerCase();
+  const languagePrefix = voicePrefix.split("-")[0];
   const preferredVoice = voices.find((voice) => voice.lang.toLowerCase().startsWith(voicePrefix)) || voices.find((voice) => voice.lang.toLowerCase().startsWith(languagePrefix));
   if (preferredVoice) utterance.voice = preferredVoice;
   const ended = options?.waitForEnd
@@ -807,28 +887,44 @@ function speakWithBrowserVoice(text: string, language: CardLanguage = "en", opti
   return ended;
 }
 
+/**
+ * The language a text is read in. A language named by the caller wins; Han characters only imply
+ * Chinese when the caller did not name another language (Japanese is written with them too).
+ */
+function speechLanguage(text: string, language?: CardLanguage): CardLanguage {
+  if (language && genericLanguage(language)) return language;
+  return language === "zh-CN" || /[\u4e00-\u9fa5]/.test(text) ? "zh-CN" : "en";
+}
+
+/** The voice that reads `language`: a voice of another language is never allowed to read it. */
+function speechVoiceModel(language: CardLanguage, requested: string | undefined, settings?: AiSettings | null): string {
+  if (language === "zh-CN") {
+    return requested && requested.includes("/zh-") ? requested : settings?.chineseTtsModel || defaultChineseTtsModel;
+  }
+  if (language === "en") {
+    const spoken = voiceModelLanguage(requested);
+    return requested && !requested.includes("/zh-") && (!spoken || spoken === "en")
+      ? requested
+      : settings?.ttsModel || defaultTtsModel;
+  }
+  if (requested && voiceModelLanguage(requested) === language) return requested;
+  const base = settings?.ttsModel || defaultTtsModel;
+  // A provider other than edge-tts reads every language with its own (multilingual) model.
+  if (!base.startsWith("edge-tts/")) return base;
+  const chosen = settings?.languageVoices?.[language];
+  return chosen && voiceModelLanguage(chosen) === language ? chosen : defaultVoiceModel(language);
+}
+
 async function speakEnglish(text: string, settings?: AiSettings, options?: { ttsModel?: string; waitForEnd?: boolean; language?: CardLanguage }) {
   let cleanText = text.trim();
-  const isChinese = options?.language === "zh-CN" || /[\u4e00-\u9fa5]/.test(cleanText);
-  if (isChinese) {
+  const language = speechLanguage(cleanText, options?.language);
+  if (language === "zh-CN") {
     cleanText = extractSpokenChineseText(cleanText);
   }
   if (!cleanText) return;
   stopCurrentSpeech();
   const apiSettings = settings?.useApiTts !== false ? settings : null;
-
-  let model = options?.ttsModel;
-  if (isChinese) {
-    // Chinese text MUST use a Chinese voice. Never allow an English voice (e.g. Steffan or Andrew) to read Chinese.
-    if (!model || !model.includes("/zh-")) {
-      model = settings?.chineseTtsModel || defaultChineseTtsModel;
-    }
-  } else {
-    // English text should not use a Chinese voice
-    if (!model || model.includes("/zh-")) {
-      model = apiSettings?.ttsModel || defaultTtsModel;
-    }
-  }
+  const model = speechVoiceModel(language, options?.ttsModel, settings);
 
   const requestSettings = apiSettings ? { ...apiSettings, ttsModel: model } : null;
   const cachedAudioUrl = speechAudioUrlCache.get(speechCacheKey(cleanText, model));
@@ -867,23 +963,13 @@ async function speakEnglish(text: string, settings?: AiSettings, options?: { tts
     }
   }
 
-  await speakWithBrowserVoice(cleanText, isChinese ? "zh-CN" : (options?.language || "en"), options);
+  await speakWithBrowserVoice(cleanText, language, options);
 }
 
-async function prefetchEnglishAudioUrl(text: string, settings: AiSettings, ttsModel?: string): Promise<string | null> {
+async function prefetchEnglishAudioUrl(text: string, settings: AiSettings, ttsModel?: string, language?: CardLanguage): Promise<string | null> {
   const cleanText = text.trim();
   if (!cleanText) return null;
-  const isChinese = /[\u4e00-\u9fa5]/.test(cleanText);
-  let model = ttsModel;
-  if (isChinese) {
-    if (!model || !model.includes("/zh-")) {
-      model = settings.chineseTtsModel || defaultChineseTtsModel;
-    }
-  } else {
-    if (!model || model.includes("/zh-")) {
-      model = settings.ttsModel || defaultTtsModel;
-    }
-  }
+  const model = speechVoiceModel(speechLanguage(cleanText, language), ttsModel, settings);
   const cacheKey = speechCacheKey(cleanText, model);
   const cached = speechAudioUrlCache.get(cacheKey);
   if (cached) return cached;
@@ -931,12 +1017,25 @@ function cardDisplayTags(card: Card): string[] {
   });
 }
 
+/** "Hán ngữ" for Chinese, otherwise the Vietnamese name in lower case ("tiếng Nhật"), for interface labels. */
+function languageTitleVi(language: CardLanguage): string {
+  return language === "zh-CN" ? "Hán ngữ" : inlineNameVi(languageInfo(language));
+}
+
 function defaultSuggestions(card: Card): string[] {
   if (card.language === "zh-CN") {
     return [
       `Giải nghĩa chữ Hán & âm Hán Việt của "${card.word}".`,
       `Cho 2 ví dụ câu có Pinyin và dịch nghĩa.`,
       `Phân biệt cách dùng & từ ghép thường gặp.`,
+    ];
+  }
+  const other = genericLanguage(card.language);
+  if (other) {
+    return [
+      `Giải nghĩa và cách dùng "${card.word}".`,
+      other.latinScript ? "Cho 2 câu ví dụ kèm dịch nghĩa." : `Cho 2 câu ví dụ có ${other.readingLabel} và dịch nghĩa.`,
+      "Phân biệt với các từ dễ nhầm lẫn.",
     ];
   }
   return [
@@ -960,8 +1059,10 @@ function globalSuggestions({
   language?: CardLanguage;
 }): string[] {
   const isChinese = language === "zh-CN";
+  const other = genericLanguage(language);
 
-  if (isChinese) {
+  // Chinese and every other non-English language get Vietnamese suggestions.
+  if (isChinese || other) {
     const levelVi: Record<CardLevel, string> = {
       new: "từ mới",
       learning: "đang học",
@@ -972,7 +1073,7 @@ function globalSuggestions({
     if (contextScope.mode === "custom") {
       if (selectedWord) {
         return [
-          `Phân tích âm Hán Việt và bộ thủ của "${selectedWord}".`,
+          other ? `Giải nghĩa và cách dùng "${selectedWord}".` : `Phân tích âm Hán Việt và bộ thủ của "${selectedWord}".`,
           "Kiểm tra nhanh các từ đã chọn trong danh sách.",
           "Lập kế hoạch ôn tập danh sách từ đã chọn.",
         ];
@@ -1011,8 +1112,8 @@ function globalSuggestions({
 
     return [
       `Kiểm tra nhanh trong số ${wordCount.toLocaleString()} từ.`,
-      "Tìm các cặp từ Hán ngữ dễ nhầm lẫn.",
-      "Lập kế hoạch ôn tập Hán ngữ toàn diện.",
+      other ? `Tìm các cặp từ ${inlineNameVi(other)} dễ nhầm lẫn.` : "Tìm các cặp từ Hán ngữ dễ nhầm lẫn.",
+      other ? `Lập kế hoạch ôn tập ${inlineNameVi(other)} toàn diện.` : "Lập kế hoạch ôn tập Hán ngữ toàn diện.",
     ];
   }
 
@@ -1145,12 +1246,53 @@ function parseJsonPayload<T>(value: string): T {
   }
 }
 
+/** A short sentence per language for the "listen" button in the voice settings. */
+const voiceSamples: Partial<Record<CardLanguage, string>> = {
+  ja: "こんにちは、これは音声のテストです。",
+  ko: "안녕하세요, 음성 테스트입니다.",
+  fr: "Bonjour, ceci est un test de voix.",
+  de: "Hallo, das ist ein Stimmtest.",
+  es: "Hola, esta es una prueba de voz.",
+  it: "Ciao, questa è una prova della voce.",
+  pt: "Olá, este é um teste de voz.",
+  ru: "Здравствуйте, это проверка голоса.",
+  th: "สวัสดี นี่คือการทดสอบเสียง",
+  id: "Halo, ini adalah tes suara.",
+  ar: "مرحبا، هذا اختبار للصوت.",
+  hi: "नमस्ते, यह आवाज़ का परीक्षण है।",
+  tr: "Merhaba, bu bir ses testidir.",
+  nl: "Hallo, dit is een stemtest.",
+  pl: "Cześć, to jest test głosu.",
+  sv: "Hej, det här är ett rösttest.",
+};
+
+/** The voices offered to the LLM (and the settings screen) for one language. */
+function conversationVoiceOptions(language: CardLanguage): { id: string; label: string }[] {
+  if (language === "zh-CN") return chineseTtsVoiceOptions.map((voice) => ({ id: voice.value, label: voice.label }));
+  if (language === "en") return ttsVoiceOptions.map((voice) => ({ id: voice.value, label: voice.label }));
+  const info = languageInfo(language);
+  return [
+    { id: defaultVoiceModel(language), label: `${info.voiceFemale.split("-").pop()?.replace("Neural", "")} (${info.nameVi} · Nữ)` },
+    { id: defaultVoiceModel(language, true), label: `${info.voiceMale.split("-").pop()?.replace("Neural", "")} (${info.nameVi} · Nam)` },
+  ];
+}
+
 function normalizeConversationVoiceAssignments(
   speakers: string[],
   assignments: Record<string, string> | undefined,
   settings: AiSettings,
   isChinese: boolean = false,
+  language?: CardLanguage,
 ): Record<string, string> {
+  const other = genericLanguage(language);
+  if (other) {
+    // Other languages have two voices each: alternate them so two speakers stay distinguishable.
+    const chosen = speechVoiceModel(other.code, undefined, settings);
+    const pair = chosen.startsWith("edge-tts/")
+      ? [chosen, ...conversationVoiceOptions(other.code).map((voice) => voice.id).filter((id) => id !== chosen)]
+      : [chosen];
+    return Object.fromEntries(speakers.map((speaker, index) => [speaker, pair[index % pair.length]]));
+  }
   const allVoices = isChinese ? chineseTtsVoiceOptions : ttsVoiceOptions;
   const availableVoiceIds = new Set(allVoices.map((voice) => voice.value));
   const fallbackVoices = isChinese
@@ -1176,7 +1318,8 @@ function normalizeConversationVoiceAssignments(
   );
 }
 
-function normalizeDailyConversation(value: string, settings: AiSettings, isChinesePreference?: boolean): DailyConversation {
+function normalizeDailyConversation(value: string, settings: AiSettings, isChinesePreference?: boolean, language?: CardLanguage): DailyConversation {
+  const other = genericLanguage(language);
   const parsed = parseJsonPayload<Partial<DailyConversation>>(value);
   const rawFormat = String(parsed.format || "").trim().toLowerCase();
   const format = ["dialogue", "group_chat", "interview"].includes(rawFormat)
@@ -1188,7 +1331,7 @@ function normalizeDailyConversation(value: string, settings: AiSettings, isChine
   const lines = rawLines
     .map((line, index) => {
       const rawText = String(line.text || "").trim();
-      const hasChinese = /[\u4e00-\u9fa5]/.test(rawText);
+      const hasChinese = !other && /[\u4e00-\u9fa5]/.test(rawText);
       let text = rawText;
       let pinyin = line.pinyin ? String(line.pinyin).trim() : undefined;
       if (hasChinese) {
@@ -1219,12 +1362,13 @@ function normalizeDailyConversation(value: string, settings: AiSettings, isChine
   const rawSpeakers = Array.isArray(parsed.speakers) ? parsed.speakers : [];
   const speakers = Array.from(new Set([...rawSpeakers, ...lines.map((line) => line.speaker)].map((speaker) => String(speaker || "").trim()).filter(Boolean))).slice(0, 4);
   if (!lines.length || speakers.length < 1) throw new Error("Conversation needs at least one speaker and one line.");
-  const isChinese = isChinesePreference ?? lines.some((line) => /[\u4e00-\u9fa5]/.test(line.text));
+  const isChinese = !other && (isChinesePreference ?? lines.some((line) => /[\u4e00-\u9fa5]/.test(line.text)));
   const voiceAssignments = normalizeConversationVoiceAssignments(
     speakers,
     parsed.voiceAssignments && typeof parsed.voiceAssignments === "object" ? parsed.voiceAssignments : undefined,
     settings,
     isChinese,
+    language,
   );
   return {
     type: "daily_conversation",
@@ -1581,7 +1725,11 @@ function MarkdownText({ value }: { value: string }) {
 export function App() {
   const { cards: manifestCards, manifest, loading, refreshing, error, lastLoadedAt, refresh } = useManifest();
   const [theme, setTheme] = useStoredState<Theme>("voca.theme", "light");
-  const [activeLanguage, setActiveLanguage] = useStoredState<CardLanguage>("voca.language", "en");
+  const [storedLanguage, setActiveLanguage] = useStoredState<CardLanguage>("voca.language", "en");
+  const activeLanguage = normalizeLanguage(storedLanguage);
+  // undefined = settings not loaded yet, null = the user has not chosen their languages yet.
+  const [learningLanguages, setLearningLanguages] = useState<CardLanguage[] | null | undefined>(undefined);
+  const [languagePickerOpen, setLanguagePickerOpen] = useState(false);
   const [storedSettings, setSettings] = useStoredState<AiSettings>("voca.ai.settings", defaultSettings);
   const [layout, setLayout] = useStoredState<LayoutColumns>("voca.layout.columns", defaultLayout);
   const [filters, setFilters] = useState<Filters>(defaultFilters);
@@ -1631,9 +1779,12 @@ export function App() {
       ttsBaseUrl?: string;
       ttsModel?: string;
       voices?: Record<string, unknown>;
+      learningLanguages?: unknown;
     }>("/api/user/settings")
       .then((s) => {
         if (!s) return;
+        const chosen = canonicalLanguageCodes(s.learningLanguages);
+        setLearningLanguages(chosen.length ? chosen : null);
         setSettings((prev) => ({
           ...prev,
           baseURL: s.llmBaseUrl || prev.baseURL,
@@ -1647,6 +1798,10 @@ export function App() {
           chineseConversationVoiceB: (s.voices?.chineseB as string) || prev.chineseConversationVoiceB,
           chineseConversationVoiceC: (s.voices?.chineseC as string) || prev.chineseConversationVoiceC,
           chineseTtsModel: (s.voices?.chineseModel as string) || prev.chineseTtsModel,
+          languageVoices:
+            s.voices?.languageVoices && typeof s.voices.languageVoices === "object"
+              ? (s.voices.languageVoices as Record<string, string>)
+              : prev.languageVoices,
           conversationAutoSelectVoices:
             typeof s.voices?.autoSelect === "boolean"
               ? s.voices.autoSelect
@@ -1665,6 +1820,20 @@ export function App() {
 
   /** Library levels come only from the manifest (cards.json via /cards.json or bridge /api/cards)—no browser-only overrides. */
   const cards = useMemo(() => manifestCards.filter((card) => card.language === activeLanguage), [manifestCards, activeLanguage]);
+  const cardCountByLanguage = useMemo(() => {
+    const counts: Partial<Record<CardLanguage, number>> = {};
+    for (const card of manifestCards) counts[card.language] = (counts[card.language] || 0) + 1;
+    return counts;
+  }, [manifestCards]);
+  /** The languages offered by the switcher: the user's choice, or (before one is made) every language with cards. */
+  const switcherLanguages = useMemo(() => {
+    const chosen = learningLanguages?.length
+      ? learningLanguages
+      : languages.map((info) => info.code).filter((code) => cardCountByLanguage[code]);
+    return languages.filter((info) => chosen.includes(info.code) || info.code === activeLanguage);
+  }, [learningLanguages, cardCountByLanguage, activeLanguage]);
+  // A new account has no choice stored: ask once, as soon as the cards are known (to pre-check languages in use).
+  const mustChooseLanguages = learningLanguages === null && !loading;
   const topics = useMemo(() => uniqueSortedValues(cards, "topic"), [cards]);
   const partsOfSpeech = useMemo(() => uniqueSortedValues(cards, "partOfSpeech"), [cards]);
   const filtered = useMemo(() => sortCardsByCreatedNewest(filterCards(cards, filters)), [cards, filters]);
@@ -1724,13 +1893,13 @@ export function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const q = params.get("q");
-    const targetLanguage = params.get("lang");
-    const requestedCards = targetLanguage === "en" || targetLanguage === "zh-CN"
+    const targetLanguage = findLanguage(params.get("lang"))?.code;
+    const requestedCards = targetLanguage
       ? manifestCards.filter((card) => card.language === targetLanguage)
       : cards;
     if (q && requestedCards.length > 0) {
       const cleanQ = q.trim();
-      if (targetLanguage === "en" || targetLanguage === "zh-CN") setActiveLanguage(targetLanguage);
+      if (targetLanguage) setActiveLanguage(targetLanguage);
       setFilters((prev) => ({ ...prev, query: cleanQ }));
       const matched = requestedCards.find(
         (c) => c.word.toLowerCase() === cleanQ.toLowerCase() || (c.slug && c.slug.toLowerCase() === cleanQ.toLowerCase())
@@ -1821,6 +1990,17 @@ export function App() {
     setSelectedKey(null);
     setChatOpen(false);
     setCreateCardState({ word: "", status: "idle", message: "" });
+  };
+  const saveLearningLanguages = async (codes: CardLanguage[]) => {
+    const saved = await api<{ learningLanguages?: unknown }>("/api/user/settings", {
+      method: "PUT",
+      body: JSON.stringify({ learningLanguages: codes }),
+    });
+    const chosen = canonicalLanguageCodes(saved?.learningLanguages);
+    const next = chosen.length ? chosen : codes;
+    setLearningLanguages(next);
+    setLanguagePickerOpen(false);
+    if (!next.includes(activeLanguage)) changeLanguage(next[0]);
   };
   const createMissingCard = async (word: string) => {
     const normalizedWord = word.trim();
@@ -2052,9 +2232,42 @@ export function App() {
             {globalAgentOpen ? <p className="list-context-note">Agent context: {contextDescription}</p> : null}
           </div>
           <div className="list-actions">
-            <div className="language-switch" role="group" aria-label="Vocabulary language">
-              <button type="button" className={activeLanguage === "en" ? "active" : ""} onClick={() => changeLanguage("en")}>English</button>
-              <button type="button" className={activeLanguage === "zh-CN" ? "active" : ""} onClick={() => changeLanguage("zh-CN")}>中文</button>
+            <div className="language-switch" role="group" aria-label="Ngôn ngữ đang học">
+              {switcherLanguages.length <= 3 ? (
+                switcherLanguages.map((info) => (
+                  <button
+                    key={info.code}
+                    type="button"
+                    lang={info.speechLang}
+                    title={info.nameVi}
+                    className={activeLanguage === info.code ? "active" : ""}
+                    onClick={() => changeLanguage(info.code)}
+                  >
+                    {info.nativeName}
+                  </button>
+                ))
+              ) : (
+                <select
+                  aria-label="Ngôn ngữ đang học"
+                  value={activeLanguage}
+                  onChange={(event) => changeLanguage(normalizeLanguage(event.target.value))}
+                >
+                  {switcherLanguages.map((info) => (
+                    <option key={info.code} value={info.code}>
+                      {info.nativeName} · {info.nameVi}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                className="language-switch-edit"
+                onClick={() => setLanguagePickerOpen(true)}
+                aria-label="Chọn ngôn ngữ học"
+                title="Chọn ngôn ngữ học"
+              >
+                <Languages />
+              </button>
             </div>
             <button
               className={`icon-button ${flashcardOpen ? "active" : ""}`}
@@ -2208,6 +2421,17 @@ export function App() {
           cards={manifestCards}
           onRefresh={refresh}
           activeLanguage={activeLanguage}
+          learningLanguages={learningLanguages || []}
+          onEditLanguages={() => setLanguagePickerOpen(true)}
+        />
+      ) : null}
+      {mustChooseLanguages || languagePickerOpen ? (
+        <LanguagePicker
+          required={mustChooseLanguages}
+          initial={learningLanguages?.length ? learningLanguages : languages.map((info) => info.code).filter((code) => cardCountByLanguage[code])}
+          cardCounts={cardCountByLanguage}
+          onSave={saveLearningLanguages}
+          onClose={() => setLanguagePickerOpen(false)}
         />
       ) : null}
       {shortcutsOpen ? (
@@ -2223,6 +2447,113 @@ export function App() {
         />
       ) : null}
     </main>
+  );
+}
+
+/**
+ * Lets the user pick the languages they study: any number, at least one. Shown once to an account
+ * that has not chosen yet (`required`: it cannot be dismissed) and again from the language switcher.
+ */
+function LanguagePicker({
+  required,
+  initial,
+  cardCounts,
+  onSave,
+  onClose,
+}: {
+  required: boolean;
+  initial: CardLanguage[];
+  cardCounts: Partial<Record<CardLanguage, number>>;
+  onSave: (codes: CardLanguage[]) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [selected, setSelected] = useState<CardLanguage[]>(initial);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dismiss = required ? undefined : onClose;
+
+  const toggle = (code: CardLanguage) => {
+    setError(null);
+    setSelected((prev) => (prev.includes(code) ? prev.filter((item) => item !== code) : [...prev, code]));
+  };
+  const save = async () => {
+    // Saved in catalogue order so the switcher is stable whatever the click order was.
+    const codes = languages.map((info) => info.code).filter((code) => selected.includes(code));
+    if (!codes.length) {
+      setError("Hãy chọn ít nhất một ngôn ngữ.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(codes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không lưu được lựa chọn. Vui lòng thử lại.");
+      setSaving(false);
+    }
+  };
+  const hiddenWithCards = languages.filter((info) => cardCounts[info.code] && !selected.includes(info.code));
+
+  return (
+    <div className="settings-backdrop language-picker-backdrop" role="presentation" onClick={dismiss}>
+      <section
+        className="app-settings-panel language-picker-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Chọn ngôn ngữ học"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="app-settings-header">
+          <div>
+            <p className="eyebrow">{required ? "Bắt đầu" : "Ngôn ngữ đang học"}</p>
+            <h2>Bạn muốn học ngôn ngữ nào?</h2>
+            <p className="language-picker-hint">Chọn một hoặc nhiều ngôn ngữ. Bạn có thể đổi lại bất cứ lúc nào.</p>
+          </div>
+          {dismiss ? (
+            <button className="icon-button" type="button" onClick={dismiss} aria-label="Đóng">
+              <X />
+            </button>
+          ) : null}
+        </header>
+        <div className="language-picker-grid" role="group" aria-label="Danh sách ngôn ngữ">
+          {languages.map((info) => {
+            const checked = selected.includes(info.code);
+            const count = cardCounts[info.code] || 0;
+            return (
+              <button
+                key={info.code}
+                type="button"
+                role="checkbox"
+                aria-checked={checked}
+                className={`language-picker-option ${checked ? "selected" : ""}`}
+                onClick={() => toggle(info.code)}
+              >
+                <span className="language-picker-check" aria-hidden="true">{checked ? <Check /> : null}</span>
+                <span className="language-picker-name">
+                  <strong lang={info.speechLang} dir={info.rtl ? "rtl" : undefined}>{info.nativeName}</strong>
+                  <small>{info.nameVi}{count ? ` · ${count.toLocaleString()} thẻ` : ""}</small>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <footer className="language-picker-footer">
+          <p className={error ? "language-picker-status error" : "language-picker-status"} role={error ? "alert" : undefined}>
+            {error
+              ? error
+              : hiddenWithCards.length
+                ? `Thẻ ${hiddenWithCards.map((info) => inlineNameVi(info)).join(", ")} vẫn được giữ, chỉ tạm ẩn khỏi danh sách.`
+                : selected.length
+                  ? `Đã chọn ${selected.length} ngôn ngữ.`
+                  : "Chưa chọn ngôn ngữ nào."}
+          </p>
+          <button className="primary language-picker-save" type="button" disabled={saving || !selected.length} onClick={() => void save()}>
+            {saving ? <Loader2 className="spin" /> : null}
+            {required ? "Bắt đầu học" : "Lưu lựa chọn"}
+          </button>
+        </footer>
+      </section>
+    </div>
   );
 }
 
@@ -2255,6 +2586,8 @@ function AppSettingsPanel({
   cards,
   onRefresh,
   activeLanguage = "en",
+  learningLanguages = [],
+  onEditLanguages,
 }: {
   settings: AiSettings;
   onSettingsChange: (settings: AiSettings) => void;
@@ -2262,8 +2595,13 @@ function AppSettingsPanel({
   cards: Card[];
   onRefresh: () => void;
   activeLanguage?: CardLanguage;
+  learningLanguages?: CardLanguage[];
+  onEditLanguages?: () => void;
 }) {
-  const [voiceLang, setVoiceLang] = useState<"en" | "zh-CN">(activeLanguage === "zh-CN" ? "zh-CN" : "en");
+  const otherLearningLanguages = learningLanguages.filter((code) => genericLanguage(code));
+  const [voiceLang, setVoiceLang] = useState<"en" | "zh-CN" | "other">(
+    activeLanguage === "zh-CN" ? "zh-CN" : genericLanguage(activeLanguage) ? "other" : "en",
+  );
   const [testingVoice, setTestingVoice] = useState(false);
   const [testingConversationVoice, setTestingConversationVoice] = useState<"A" | "B" | "C" | null>(null);
   
@@ -2589,6 +2927,7 @@ function AppSettingsPanel({
           chineseB: settings.chineseConversationVoiceB,
           chineseC: settings.chineseConversationVoiceC,
           chineseModel: settings.chineseTtsModel,
+          languageVoices: settings.languageVoices,
           autoSelect: settings.conversationAutoSelectVoices,
         },
       };
@@ -2914,9 +3253,59 @@ ${batch.map((c) => `- Word: "${c.word}", Part of speech: "${c.partOfSpeech}", To
             >
               🇨🇳 Chinese (Tiếng Trung)
             </button>
+            {otherLearningLanguages.length ? (
+              <button
+                type="button"
+                className={`voice-lang-tab-btn ${voiceLang === "other" ? "active" : ""}`}
+                onClick={() => setVoiceLang("other")}
+              >
+                Ngôn ngữ khác
+              </button>
+            ) : null}
           </div>
 
-          {voiceLang === "zh-CN" ? (
+          {voiceLang === "other" && otherLearningLanguages.length ? (
+            <section className="app-settings-section">
+              <div className="settings-section-title-row">
+                <h3>Giọng đọc các ngôn ngữ khác</h3>
+              </div>
+              <p className="chat-notice" style={{ marginTop: 0 }}>
+                Mỗi ngôn ngữ có một giọng nữ và một giọng nam (edge-tts). Bấm "Lưu" bên dưới để dùng cho cả thẻ mới tạo.
+              </p>
+              {otherLearningLanguages.map((code) => {
+                const info = languageInfo(code);
+                const options = conversationVoiceOptions(code);
+                const stored = settings.languageVoices?.[code];
+                const value = stored && options.some((voice) => voice.id === stored) ? stored : options[0].id;
+                return (
+                  <label key={code} className="language-voice-label">
+                    <span>{info.nativeName} · {info.nameVi}</span>
+                    <div className="language-voice-row">
+                      <select
+                        value={value}
+                        onChange={(event) =>
+                          onSettingsChange({
+                            ...settings,
+                            languageVoices: { ...(settings.languageVoices || {}), [code]: event.target.value },
+                          })
+                        }
+                      >
+                        {options.map((voice) => (
+                          <option key={voice.id} value={voice.id}>{voice.label}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void speakEnglish(voiceSamples[code] || info.nativeName, settings, { ttsModel: value, language: code })}
+                      >
+                        <Volume2 /> Nghe thử
+                      </button>
+                    </div>
+                  </label>
+                );
+              })}
+            </section>
+          ) : voiceLang === "zh-CN" ? (
             <>
               <section className="app-settings-section">
                 <div className="settings-section-title-row">
@@ -3285,6 +3674,20 @@ ${batch.map((c) => `- Word: "${c.word}", Part of speech: "${c.partOfSpeech}", To
           </>
           )}
           {settingsTab === "learning" && (
+          <>
+          <section className="app-settings-section">
+            <div className="settings-section-title-row">
+              <h3>Ngôn ngữ đang học</h3>
+              {onEditLanguages ? (
+                <button type="button" onClick={onEditLanguages}>Thay đổi</button>
+              ) : null}
+            </div>
+            <p className="chat-notice" style={{ marginTop: 0 }}>
+              {learningLanguages.length
+                ? learningLanguages.map((code) => `${languageInfo(code).nativeName} (${languageInfo(code).nameVi})`).join(" · ")
+                : "Chưa chọn ngôn ngữ nào."}
+            </p>
+          </section>
           <section className="app-settings-section">
             <div className="settings-section-title-row">
               <h3>Non-stop Listening</h3>
@@ -3317,6 +3720,7 @@ ${batch.map((c) => `- Word: "${c.word}", Part of speech: "${c.partOfSpeech}", To
               </select>
             </label>
           </section>
+          </>
           )}
           {settingsTab === "advanced" && (
           <>
@@ -3969,7 +4373,8 @@ function CardList({
                         <span className="row-title-line">
                           <strong
                             className={`${card.word.length > 18 ? "long-word" : card.word.length > 12 ? "medium-word" : ""} ${card.language === "zh-CN" ? "hanzi-word" : ""}`}
-                            lang={card.language === "zh-CN" ? "zh-CN" : "en"}
+                            lang={languageInfo(card.language).speechLang}
+                            dir={languageInfo(card.language).rtl ? "rtl" : undefined}
                           >
                             {card.word}
                           </strong>
@@ -4610,7 +5015,7 @@ function CardPreview({
         <div>
           <p className="eyebrow">Preview · {manifestSource}</p>
           <div className="viewer-title-line">
-            <h2 className={card.language === "zh-CN" ? "hanzi-title" : ""} lang={card.language === "zh-CN" ? "zh-CN" : "en"}>{card.word}</h2>
+            <h2 className={card.language === "zh-CN" ? "hanzi-title" : ""} lang={languageInfo(card.language).speechLang} dir={languageInfo(card.language).rtl ? "rtl" : undefined}>{card.word}</h2>
             <SpeakButton text={card.word} settings={settings} language={card.language} />
           </div>
           <p>{card.partOfSpeech} · {card.topic}</p>
@@ -4714,15 +5119,15 @@ function CardPreview({
           ) : (
             <>
               {card.meaningVi ? <div className="face-section"><h4>Nghĩa</h4><p>{card.meaningVi}</p></div> : null}
-              {card.meaningEn ? <div className="face-section"><h4>Meaning</h4><p>{card.meaningEn}</p></div> : null}
+              {card.meaningEn ? <div className="face-section"><h4>{genericLanguage(card.language) ? "Nghĩa tiếng Anh" : "Meaning"}</h4><p>{card.meaningEn}</p></div> : null}
               {card.examples?.length ? (
-                <div className="face-section"><h4>Examples</h4><ul>{card.examples.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
+                <div className="face-section"><h4>{genericLanguage(card.language) ? "Ví dụ" : "Examples"}</h4><ul>{card.examples.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
               ) : null}
               {card.useCases?.length ? (
-                <div className="face-section"><h4>Collocations</h4><ul>{card.useCases.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
+                <div className="face-section"><h4>{genericLanguage(card.language) ? "Cụm từ thường gặp" : "Collocations"}</h4><ul>{card.useCases.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
               ) : null}
-              {card.memoryTip ? <div className="face-section"><h4>Memory tip</h4><p>{card.memoryTip}</p></div> : null}
-              {card.toeicTrap ? <div className="face-section"><h4>IELTS trap</h4><p>{card.toeicTrap}</p></div> : null}
+              {card.memoryTip ? <div className="face-section"><h4>{genericLanguage(card.language) ? "Mẹo ghi nhớ" : "Memory tip"}</h4><p>{card.memoryTip}</p></div> : null}
+              {card.toeicTrap ? <div className="face-section"><h4>{genericLanguage(card.language) ? "Dễ nhầm lẫn" : "IELTS trap"}</h4><p>{card.toeicTrap}</p></div> : null}
             </>
           )}
         </div>
@@ -4910,8 +5315,8 @@ function ReadingContextCard({
       <header className="reading-card-header">
         <div>
           <p className="eyebrow">
-            {language === "zh-CN" ? "Đọc hiểu Hán ngữ" : "IELTS Reading"}{" "}
-            {context.format === "part6" ? (language === "zh-CN" ? "Điền từ" : "Gap-fill") : (language === "zh-CN" ? "Đoạn văn" : "Full Passage")} ·{" "}
+            {language !== "en" ? `Đọc hiểu ${languageTitleVi(language)}` : "IELTS Reading"}{" "}
+            {context.format === "part6" ? (language !== "en" ? "Điền từ" : "Gap-fill") : (language !== "en" ? "Đoạn văn" : "Full Passage")} ·{" "}
             {formatReadingDocumentKind(activeDocumentType)}
           </p>
           <h3>{context.title}</h3>
@@ -5000,7 +5405,7 @@ function ReadingContextCard({
               </div>
               {checked ? (
                 <p className="reading-feedback">
-                  {correct ? (language === "zh-CN" ? "Đúng rồi" : "Correct") : `${language === "zh-CN" ? "Đáp án" : "Answer"}: ${question.answer}`}
+                  {correct ? (language !== "en" ? "Đúng rồi" : "Correct") : `${language !== "en" ? "Đáp án" : "Answer"}: ${question.answer}`}
                   {question.explanation ? ` · ${question.explanation}` : ""}
                 </p>
               ) : null}
@@ -5011,10 +5416,10 @@ function ReadingContextCard({
 
       <div className="reading-actions">
         <button type="button" onClick={onCheck}>
-          {language === "zh-CN" ? "Kiểm tra đáp án" : "Check answers"}
+          {language !== "en" ? "Kiểm tra đáp án" : "Check answers"}
         </button>
         <button type="button" onClick={onReset}>
-          {language === "zh-CN" ? "Làm lại" : "Reset"}
+          {language !== "en" ? "Làm lại" : "Reset"}
         </button>
       </div>
     </article>
@@ -5046,7 +5451,7 @@ function ArticlePracticeCard({
     <article className="reading-card article-practice-card">
       <header className="reading-card-header">
         <div>
-          <p className="eyebrow">{language === "zh-CN" ? "Bài đọc Hán ngữ" : "Article Practice"} · {article.documentType}</p>
+          <p className="eyebrow">{language !== "en" ? `Bài đọc ${languageTitleVi(language)}` : "Article Practice"} · {article.documentType}</p>
           <h3>{article.title}</h3>
         </div>
         {checked ? (
@@ -5064,7 +5469,7 @@ function ArticlePracticeCard({
 
       <div className="reading-questions">
         <section className="reading-question">
-          <h4>{language === "zh-CN" ? "Ghi chú từ vựng" : "Vocabulary Notes"}</h4>
+          <h4>{language !== "en" ? "Ghi chú từ vựng" : "Vocabulary Notes"}</h4>
           <div className="quick-quiz-questions">
             {article.vocabularyNotes.map((note) => (
               <p key={note.word} className="quiz-feedback">
@@ -5105,7 +5510,7 @@ function ArticlePracticeCard({
               </div>
               {checked ? (
                 <p className="reading-feedback">
-                  {correct ? (language === "zh-CN" ? "Đúng rồi" : "Correct") : `${language === "zh-CN" ? "Đáp án" : "Answer"}: ${question.answer}`}
+                  {correct ? (language !== "en" ? "Đúng rồi" : "Correct") : `${language !== "en" ? "Đáp án" : "Answer"}: ${question.answer}`}
                   {question.explanation ? ` · ${question.explanation}` : ""}
                 </p>
               ) : null}
@@ -5116,10 +5521,10 @@ function ArticlePracticeCard({
 
       <div className="reading-actions">
         <button type="button" onClick={onCheck}>
-          {language === "zh-CN" ? "Kiểm tra đáp án" : "Check answers"}
+          {language !== "en" ? "Kiểm tra đáp án" : "Check answers"}
         </button>
         <button type="button" onClick={onReset}>
-          {language === "zh-CN" ? "Làm lại" : "Reset"}
+          {language !== "en" ? "Làm lại" : "Reset"}
         </button>
       </div>
     </article>
@@ -5180,56 +5585,63 @@ function GlobalAgentPanel({
   onClose: () => void;
 }) {
   const isChinese = language === "zh-CN";
-  const modeStorageKey = isChinese ? "voca.globalAgent.mode.zh" : "voca.globalAgent.mode";
+  const other = genericLanguage(language);
+  // Chinese and the other non-English languages share the Vietnamese interface texts.
+  const viUi = language !== "en";
+  const langVi = other ? inlineNameVi(other) : "tiếng Trung";
+  const langTitleVi = languageTitleVi(language);
+  // Practice state is kept per language so switching languages never mixes drills or chats.
+  const storageSuffix = language === "en" ? "" : isChinese ? ".zh" : `.${language}`;
+  const modeStorageKey = `voca.globalAgent.mode${storageSuffix}`;
   const [mode, setMode] = useStoredState<AgentMode>(modeStorageKey, "assistant");
 
   const [input, setInput] = useState("");
-  const messagesStorageKey = isChinese ? "voca.globalAgent.messages.zh" : "voca.globalAgent.messages";
+  const messagesStorageKey = `voca.globalAgent.messages${storageSuffix}`;
   const [messages, setMessages] = useStoredState<ChatMessage[]>(messagesStorageKey, []);
   const [sending, setSending] = useState(false);
   const [drill, setDrill] = useStoredState<ChallengeDrill | null>(
-    isChinese ? "voca.globalAgent.activeDrill.zh" : "voca.globalAgent.activeDrill",
+    `voca.globalAgent.activeDrill${storageSuffix}`,
     null,
   );
   const [drillQueue, setDrillQueue] = useStoredState<ChallengeDrill[]>(
-    isChinese ? "voca.globalAgent.drillQueue.zh" : "voca.globalAgent.drillQueue",
+    `voca.globalAgent.drillQueue${storageSuffix}`,
     [],
   );
   const [drillError, setDrillError] = useState<string | null>(null);
   const [prefetchingDrills, setPrefetchingDrills] = useState(false);
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const [readingContext, setReadingContext] = useStoredState<ReadingContext | null>(
-    isChinese ? "voca.globalAgent.readingContext.zh" : "voca.globalAgent.readingContext",
+    `voca.globalAgent.readingContext${storageSuffix}`,
     null,
   );
   const [readingAnswers, setReadingAnswers] = useStoredState<Record<number, string>>(
-    isChinese ? "voca.globalAgent.readingAnswers.zh" : "voca.globalAgent.readingAnswers",
+    `voca.globalAgent.readingAnswers${storageSuffix}`,
     {},
   );
   const [readingChecked, setReadingChecked] = useStoredState<boolean>(
-    isChinese ? "voca.globalAgent.readingChecked.zh" : "voca.globalAgent.readingChecked",
+    `voca.globalAgent.readingChecked${storageSuffix}`,
     false,
   );
   const [readingQueue, setReadingQueue] = useStoredState<ReadingQueue>(
-    isChinese ? "voca.globalAgent.readingQueue.zh" : "voca.globalAgent.readingQueue",
+    `voca.globalAgent.readingQueue${storageSuffix}`,
     { part6: [], part7: [] },
   );
   const [readingError, setReadingError] = useState<string | null>(null);
   const [articlePractice, setArticlePractice] = useStoredState<ArticlePractice | null>(
-    isChinese ? "voca.globalAgent.articlePractice.zh" : "voca.globalAgent.articlePractice",
+    `voca.globalAgent.articlePractice${storageSuffix}`,
     null,
   );
   const [articleAnswers, setArticleAnswers] = useStoredState<Record<number, string>>(
-    isChinese ? "voca.globalAgent.articleAnswers.zh" : "voca.globalAgent.articleAnswers",
+    `voca.globalAgent.articleAnswers${storageSuffix}`,
     {},
   );
   const [articleChecked, setArticleChecked] = useStoredState<boolean>(
-    isChinese ? "voca.globalAgent.articleChecked.zh" : "voca.globalAgent.articleChecked",
+    `voca.globalAgent.articleChecked${storageSuffix}`,
     false,
   );
   const [articleError, setArticleError] = useState<string | null>(null);
   const [conversation, setConversation] = useStoredState<DailyConversation | null>(
-    isChinese ? "voca.globalAgent.conversation.zh" : "voca.globalAgent.conversation",
+    `voca.globalAgent.conversation${storageSuffix}`,
     null,
   );
   const [conversationError, setConversationError] = useState<string | null>(null);
@@ -5238,11 +5650,11 @@ function GlobalAgentPanel({
   const [conversationPlayingAll, setConversationPlayingAll] = useState(false);
   const [conversationQueue, setConversationQueue] = useState<DailyConversation[]>([]);
   const [recentConversationSituations, setRecentConversationSituations] = useStoredState<string[]>(
-    isChinese ? "voca.globalAgent.recentConversationSituations.zh" : "voca.globalAgent.recentConversationSituations",
+    `voca.globalAgent.recentConversationSituations${storageSuffix}`,
     [],
   );
   const [recentUsedVocabulary, setRecentUsedVocabulary] = useStoredState<string[]>(
-    isChinese ? "voca.globalAgent.recentUsedVocabulary.zh" : "voca.globalAgent.recentUsedVocabulary",
+    `voca.globalAgent.recentUsedVocabulary${storageSuffix}`,
     [],
   );
   const conversationPlaybackRunRef = useRef(0);
@@ -5286,7 +5698,7 @@ function GlobalAgentPanel({
     announcement: "Thông báo đời thường",
     story: "Mẩu chuyện ngắn đời sống",
   };
-  const conversationPanelTitle = isChinese
+  const conversationPanelTitle = viUi
     ? conversationPanelTitlesZh[currentConversationFormat]
     : conversationPanelTitles[currentConversationFormat];
   conversationRef.current = conversation;
@@ -5361,7 +5773,7 @@ function GlobalAgentPanel({
       const introUnit = buildConversationIntroUnit(conversation);
       if (introUnit) {
         try {
-          await prefetchEnglishAudioUrl(introUnit.text, settings, conversation.voiceAssignments[introUnit.speaker]);
+          await prefetchEnglishAudioUrl(introUnit.text, settings, conversation.voiceAssignments[introUnit.speaker], language);
         } catch {
           // Keep preload opportunistic; playback can still request or fall back on demand.
         }
@@ -5369,7 +5781,7 @@ function GlobalAgentPanel({
       for (const unit of buildConversationPlaybackUnits(conversation)) {
         if (conversationPreloadRunRef.current !== runId) break;
         try {
-          await prefetchEnglishAudioUrl(unit.text, settings, conversation.voiceAssignments[unit.speaker]);
+          await prefetchEnglishAudioUrl(unit.text, settings, conversation.voiceAssignments[unit.speaker], language);
         } catch {
           // Keep preload opportunistic; playback can still request or fall back on demand.
         }
@@ -5405,7 +5817,17 @@ function GlobalAgentPanel({
         messages: [
           {
             role: "system",
-            content: (language === "zh-CN"
+            content: (other
+              ? [
+                  `Create 3 short follow-up prompt suggestions for the Global Voca ${other.nameEn} Agent, an AI ${other.nameEn} tutor for Vietnamese learners.`,
+                  "Return only JSON in this exact shape: {\"suggestions\":[\"...\",\"...\",\"...\"]}.",
+                  "Suggestions must be useful next actions in Vietnamese after the latest assistant response.",
+                  "Suggestions should vary the task: kiểm tra nhanh, so sánh từ dễ nhầm, ví dụ câu kèm dịch nghĩa, cụm từ thường gặp, kế hoạch ôn tập.",
+                  `Active context: ${contextDescription}`,
+                  `Active word count: ${activeVocabularyIndex.length}`,
+                  contextualSelectedWord ? `Contextual selected word: ${contextualSelectedWord}` : "No contextual selected word.",
+                ]
+              : language === "zh-CN"
               ? [
                   "Create 3 short follow-up prompt suggestions for the Global Voca Chinese Agent (Gia sư Hán ngữ AI).",
                   "Return only JSON in this exact shape: {\"suggestions\":[\"...\",\"...\",\"...\"]}.",
@@ -5663,7 +6085,7 @@ function GlobalAgentPanel({
     setDrillError(null);
     if (!configured) {
       setDrill(null);
-      setDrillError(isChinese ? "Vui lòng cấu hình Base URL, API key và model trong cài đặt trước." : "Add Base URL, API key, and model in settings first.");
+      setDrillError(viUi ? "Vui lòng cấu hình Base URL, API key và model trong cài đặt trước." : "Add Base URL, API key, and model in settings first.");
       return;
     }
 
@@ -5689,14 +6111,14 @@ function GlobalAgentPanel({
         }
       }, { revise: false, stream: true });
       const [nextDrill] = drills;
-      if (!nextDrill) throw new Error(isChinese ? "Không nhận được bài luyện tập hợp lệ" : "No valid drill returned");
+      if (!nextDrill) throw new Error(viUi ? "Không nhận được bài luyện tập hợp lệ" : "No valid drill returned");
       if (!firstDrillShown) {
         setDrill(nextDrill);
         setDrillError(null);
       }
       void prefetchDrillQueue();
     } catch (error) {
-      const message = error instanceof Error ? error.message : (isChinese ? "Không thể tạo bài luyện tập" : "Cannot generate drill");
+      const message = error instanceof Error ? error.message : (viUi ? "Không thể tạo bài luyện tập" : "Cannot generate drill");
       setDrillError(message);
     } finally {
       setSending(false);
@@ -5745,7 +6167,7 @@ function GlobalAgentPanel({
 
   async function fetchDailyConversation(recentSituations: string[]): Promise<DailyConversation> {
     const isChinese = language === "zh-CN";
-    const availableVoices = (isChinese ? chineseTtsVoiceOptions : ttsVoiceOptions).map((voice) => ({ id: voice.value, label: voice.label }));
+    const availableVoices = conversationVoiceOptions(language);
 
     const activeWords = [...activeVocabularyIndex];
     const history = recentUsedVocabularyRef.current || [];
@@ -5788,7 +6210,40 @@ function GlobalAgentPanel({
       messages: [
         {
           role: "system",
-          content: isChinese
+          content: other
+            ? [
+                `Generate one practical everyday ${other.nameEn} listening passage for vocabulary learning, for a Vietnamese learner.`,
+                "Return only JSON in this exact shape:",
+                other.latinScript
+                  ? `{"type":"daily_conversation","format":"conversation|radio|announcement|story","title":"...","context":"...","speakers":["..."],"voiceAssignments":{"Speaker":"voice_id"},"lines":[{"id":"l1","speaker":"...","text":"...","translation":"...","vocabulary":["..."],"vocabularyMeanings":{"${other.nameEn} term":"Vietnamese phrase in translation"}}]}`
+                  : `{"type":"daily_conversation","format":"conversation|radio|announcement|story","title":"...","context":"...","speakers":["..."],"voiceAssignments":{"Speaker":"voice_id"},"lines":[{"id":"l1","speaker":"...","text":"...","pinyin":"...","translation":"...","vocabulary":["..."],"vocabularyMeanings":{"${other.nameEn} term":"Vietnamese phrase in translation"}}]}`,
+                formatInstruction,
+                speakerInstruction,
+                `First, infer a natural daily-life situation from the active ${other.nameEn} vocabulary index. The conversation must be built around that vocabulary context.`,
+                "The active vocabulary index is sorted by priority (least recently used first). Select target words from the top of the list first.",
+                "Pick 5-7 target vocabulary items from the active vocabulary index that can fit one realistic situation together.",
+                "Use at least 4 target vocabulary items naturally in the conversation text. Put used target words/phrases in each line's vocabulary array.",
+                "For every highlighted vocabulary item, include vocabularyMeanings mapping that item to the exact Vietnamese phrase appearing in translation when possible.",
+                "If format is story, use exactly one speaker named Narrator. If format is announcement, use exactly one speaker named Announcer.",
+                "Choose a fresh situation that differs from recent situations.",
+                "For conversation, use 8-10 short natural turns. For story or announcement, return 1-3 paragraphs under the same speaker; each paragraph should contain 2-4 connected sentences.",
+                `'text': MUST contain ONLY natural spoken ${other.nameEn} written in ${other.writing}. Never put a transliteration, a translation, or parentheses in 'text'. The voice synthesizer will read this field directly.`,
+                other.latinScript
+                  ? ""
+                  : `'pinyin': this field holds the reading aid for the ENTIRE sentence in 'text': ${other.reading}.`,
+                "'translation': the natural Vietnamese translation of the line. The title and context should be in Vietnamese.",
+                "Highlight 1-2 vocabulary words or phrases per line.",
+                settings.conversationAutoSelectVoices !== false
+                  ? "Choose suitable voiceAssignments from the available voice list. Use only voice ids from the list."
+                  : "Voice assignments are optional because the app will map speakers to voices.",
+                `Active context: ${contextDescription}`,
+                `Selected word: ${contextualSelectedWord || "none"}`,
+                `Recent situations to avoid JSON: ${JSON.stringify(recentSituations.slice(0, 6))}`,
+                `Random seed: ${Date.now()}-${Math.random().toString(16).slice(2)}`,
+                `Active vocabulary index JSON: ${JSON.stringify(prioritizedVocabulary)}`,
+                `Available voices JSON: ${JSON.stringify(availableVoices)}`,
+              ].filter(Boolean).join("\n")
+            : isChinese
             ? [
                 "Generate one practical everyday Chinese (Hán ngữ giao tiếp) listening passage for vocabulary learning.",
                 "Return only JSON in this exact shape:",
@@ -5847,7 +6302,7 @@ function GlobalAgentPanel({
     });
     if (!response.ok) throw new Error(`Request failed: ${response.status}`);
     const data = await response.json();
-    const nextConversation = normalizeDailyConversation(extractLlmResponseText(data), settings, isChinese);
+    const nextConversation = normalizeDailyConversation(extractLlmResponseText(data), settings, isChinese, language);
 
     const usedWords = Array.from(
       new Set(
@@ -5884,10 +6339,10 @@ function GlobalAgentPanel({
   async function preloadConversationAudio(nextConversation: DailyConversation) {
     const introUnit = buildConversationIntroUnit(nextConversation);
     if (introUnit) {
-      await prefetchEnglishAudioUrl(introUnit.text, settings, nextConversation.voiceAssignments[introUnit.speaker]);
+      await prefetchEnglishAudioUrl(introUnit.text, settings, nextConversation.voiceAssignments[introUnit.speaker], language);
     }
     for (const unit of buildConversationPlaybackUnits(nextConversation)) {
-      await prefetchEnglishAudioUrl(unit.text, settings, nextConversation.voiceAssignments[unit.speaker]);
+      await prefetchEnglishAudioUrl(unit.text, settings, nextConversation.voiceAssignments[unit.speaker], language);
     }
   }
 
@@ -5967,7 +6422,7 @@ function GlobalAgentPanel({
     try {
       await speakEnglish(unit.text, settings, {
         ttsModel: conversation.voiceAssignments[unit.speaker],
-        language: isChinese ? "zh-CN" : "en",
+        language,
         waitForEnd: true,
       });
     } finally {
@@ -5989,7 +6444,7 @@ function GlobalAgentPanel({
           setActiveConversationLineIds(unit.ids);
           await speakEnglish(unit.text, settings, {
             ttsModel: conversation.voiceAssignments[unit.speaker],
-            language: isChinese ? "zh-CN" : "en",
+            language,
             waitForEnd: true,
           });
         }
@@ -6014,7 +6469,7 @@ function GlobalAgentPanel({
         setActiveConversationLineIds([]);
         await speakEnglish(introUnit.text, settings, {
           ttsModel: activeConversation.voiceAssignments[introUnit.speaker],
-          language: isChinese ? "zh-CN" : "en",
+          language,
           waitForEnd: true,
         });
         if (conversationPlaybackRunRef.current !== runId) break;
@@ -6026,7 +6481,7 @@ function GlobalAgentPanel({
         setActiveConversationLineIds(unit.ids);
         await speakEnglish(unit.text, settings, {
           ttsModel: activeConversation.voiceAssignments[unit.speaker],
-          language: isChinese ? "zh-CN" : "en",
+          language,
           waitForEnd: true,
         });
       }
@@ -6272,11 +6727,11 @@ function GlobalAgentPanel({
         />
         <header className="global-agent-header">
           <div>
-            <p className="eyebrow">{language === "zh-CN" ? "Trợ lý Hán ngữ" : "Voca"}</p>
+            <p className="eyebrow">{other ? `Trợ lý ${langVi}` : language === "zh-CN" ? "Trợ lý Hán ngữ" : "Voca"}</p>
             <h2>{language === "zh-CN" ? "Global Hán Ngữ Agent" : "Global Agent"}</h2>
             <p>
               {activeVocabularyIndex.length.toLocaleString()} / {cards.length.toLocaleString()}{" "}
-              {language === "zh-CN" ? "từ vựng trong ngữ cảnh" : "words in context"}
+              {viUi ? "từ vựng trong ngữ cảnh" : "words in context"}
               {contextualSelectedWord ? ` · selected: ${contextualSelectedWord}` : ""}
             </p>
           </div>
@@ -6297,7 +6752,7 @@ function GlobalAgentPanel({
         </header>
 
         <div className="agent-mode-tabs" role="tablist" aria-label="Agent mode">
-          {isChinese ? (
+          {viUi ? (
             <>
               <button className={mode === "assistant" ? "active" : ""} type="button" onClick={() => setMode("assistant")}>
                 Trợ lý
@@ -6413,7 +6868,7 @@ function GlobalAgentPanel({
             <div className={`chat-messages global-chat-messages ${isChinese ? "chinese-chat-messages" : ""}`}>
               {!messages.length ? (
                 <div className="chat-notice global-prompt-starters">
-                  <span>{language === "zh-CN" ? "Gợi ý câu hỏi" : "Prompt suggestions"}</span>
+                  <span>{viUi ? "Gợi ý câu hỏi" : "Prompt suggestions"}</span>
                   <div className="suggestion-chips global-suggestion-chips prompt-starter-chips" aria-label="Prompt suggestions">
                     {suggestions.map((suggestion) => (
                       <button
@@ -6488,7 +6943,7 @@ function GlobalAgentPanel({
                   className="global-chat-input"
                   value={input}
                   rows={2}
-                  placeholder={language === "zh-CN" ? "Hỏi trợ lý Hán ngữ (vd: kiểm tra từ, giải nghĩa Hán Việt, đặt câu)…" : "Ask the global agent…"}
+                  placeholder={other ? `Hỏi trợ lý ${langVi} (vd: kiểm tra từ, giải nghĩa, đặt câu)…` : language === "zh-CN" ? "Hỏi trợ lý Hán ngữ (vd: kiểm tra từ, giải nghĩa Hán Việt, đặt câu)…" : "Ask the global agent…"}
                   aria-describedby="global-chat-keyboard-hint"
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={(event) => {
@@ -6526,9 +6981,11 @@ function GlobalAgentPanel({
           <section className="drill-panel">
             <div className="drill-toolbar">
               <div>
-                <h3>{isChinese ? "Luyện nhớ chữ Hán & Từ vựng" : "IELTS Drill"}</h3>
+                <h3>{other ? "Luyện nhớ từ vựng" : isChinese ? "Luyện nhớ chữ Hán & Từ vựng" : "IELTS Drill"}</h3>
                 <p>
-                  {isChinese
+                  {other
+                    ? "Đố vui nhanh để nhớ nghĩa, cách dùng và ngữ cảnh đời sống."
+                    : isChinese
                     ? "Đố vui nhanh để nhớ mặt chữ, Pinyin, âm Hán Việt và ngữ cảnh đời sống."
                     : "Agent mixes scenarios, sentence rescue, and collocation practice from the active context."}
                 </p>
@@ -6541,10 +6998,10 @@ function GlobalAgentPanel({
               >
                 {sending ? <RefreshCw className="spin" /> : null}
                 {sending
-                  ? (isChinese ? "Đang tạo..." : "Generating...")
+                  ? (viUi ? "Đang tạo..." : "Generating...")
                   : drill
-                    ? (isChinese ? "Câu tiếp" : "Next drill")
-                    : (isChinese ? "Tạo câu hỏi" : "Generate drill")}
+                    ? (viUi ? "Câu tiếp" : "Next drill")
+                    : (viUi ? "Tạo câu hỏi" : "Generate drill")}
               </button>
             </div>
 
@@ -6555,18 +7012,18 @@ function GlobalAgentPanel({
                 <div className="drill-type-row">
                   <span>
                     {drill.kind === "rescue"
-                      ? (isChinese ? "Sửa câu tự nhiên" : "Context Rescue")
+                      ? (viUi ? "Sửa câu tự nhiên" : "Context Rescue")
                       : drill.kind === "collocation"
-                        ? (isChinese ? "Ghép từ thông dụng" : "Collocation Builder")
+                        ? (viUi ? "Ghép từ thông dụng" : "Collocation Builder")
                         : drill.kind === "error_spotting"
-                          ? (isChinese ? "Tìm từ chưa đúng" : "Error Spotting")
+                          ? (viUi ? "Tìm từ chưa đúng" : "Error Spotting")
                           : drill.kind === "trap"
-                            ? (isChinese ? "Phân biệt chữ & Pinyin" : "IELTS Trap")
+                            ? (other ? "Phân biệt từ dễ nhầm" : isChinese ? "Phân biệt chữ & Pinyin" : "IELTS Trap")
                             : drill.kind === "reverse"
-                              ? (isChinese ? "Nghĩa sang chữ Hán" : "Reverse Dictionary")
+                              ? (other ? "Từ nghĩa sang từ" : isChinese ? "Nghĩa sang chữ Hán" : "Reverse Dictionary")
                               : drill.kind === "part2_response"
-                                ? (isChinese ? "Hỏi đáp đời sống" : "Part 2 Response")
-                          : (isChinese ? "Tình huống giao tiếp" : "Micro-Scenario")}
+                                ? (viUi ? "Hỏi đáp đời sống" : "Part 2 Response")
+                          : (viUi ? "Tình huống giao tiếp" : "Micro-Scenario")}
                   </span>
                   {drill.title ? <strong>{drill.title}</strong> : null}
                 </div>
@@ -6608,8 +7065,10 @@ function GlobalAgentPanel({
                   <div className={`drill-feedback ${answerCorrect ? "correct" : "wrong"}`}>
                     <strong>
                       {answerCorrect
-                        ? (isChinese ? "Đúng rồi · 正确" : "Correct · Đúng rồi")
-                        : (isChinese
+                        ? (other ? "Đúng rồi" : isChinese ? "Đúng rồi · 正确" : "Correct · Đúng rồi")
+                        : (other
+                            ? `Chưa đúng. Đáp án: ${drill.answer}`
+                            : isChinese
                             ? `Chưa đúng · 错误. Đáp án: ${drill.answer}`
                             : `Not quite · Chưa đúng. Correct: ${drill.answer}`)}
                     </strong>
@@ -6617,7 +7076,7 @@ function GlobalAgentPanel({
                       {answerCorrect
                         ? drill.explanation
                         : drill.whyWrong?.[selectedChoice] ||
-                          (isChinese
+                          (viUi
                             ? `Đáp án đúng là ${drill.answer}. ${drill.explanation}`
                             : `Correct answer: ${drill.answer}. ${drill.explanation} / Đáp án đúng là ${drill.answer}. ${drill.explanation}`)}
                     </p>
@@ -6626,7 +7085,9 @@ function GlobalAgentPanel({
               </div>
             ) : (
               <div className="chat-notice">
-                {isChinese
+                {other
+                  ? "Tạo câu hỏi nhanh để ôn tập từ vựng và ngữ cảnh giao tiếp cơ bản."
+                  : isChinese
                   ? "Tạo câu hỏi nhanh để ôn tập từ vựng, chữ Hán và ngữ cảnh giao tiếp cơ bản."
                   : "Generate a drill to practice choosing the best word for a short IELTS scenario."}
               </div>
@@ -6636,10 +7097,10 @@ function GlobalAgentPanel({
           <section className="reading-panel">
             <div className="drill-toolbar">
               <div>
-                <h3>{isChinese ? "Đọc hiểu Hán ngữ" : "Context Builder"}</h3>
+                <h3>{viUi ? `Đọc hiểu ${langTitleVi}` : "Context Builder"}</h3>
                 <p>
-                  {isChinese
-                    ? "Tạo bài đọc hiểu tiếng Trung (điền từ hoặc đoạn văn hoàn chỉnh kèm câu hỏi)."
+                  {viUi
+                    ? `Tạo bài đọc hiểu ${langVi} (điền từ hoặc đoạn văn hoàn chỉnh kèm câu hỏi).`
                     : "Generate a random IELTS Academic Reading gap-fill or full passage with questions."}
                 </p>
               </div>
@@ -6652,10 +7113,10 @@ function GlobalAgentPanel({
                 >
                   {sending ? <RefreshCw className="spin" /> : null}
                   {sending
-                    ? (isChinese ? "Đang tạo..." : "Generating...")
+                    ? (viUi ? "Đang tạo..." : "Generating...")
                     : readingContext
-                      ? (isChinese ? "Đoạn mới" : "New context")
-                      : (isChinese ? "Tạo bài đọc" : "Generate context")}
+                      ? (viUi ? "Đoạn mới" : "New context")
+                      : (viUi ? "Tạo bài đọc" : "Generate context")}
                 </button>
               </div>
             </div>
@@ -6681,8 +7142,8 @@ function GlobalAgentPanel({
               />
             ) : (
               <div className="chat-notice">
-                {isChinese
-                  ? "Tạo bài đọc để luyện tập từ vựng tiếng Trung trong ngữ cảnh văn bản."
+                {viUi
+                  ? `Tạo bài đọc để luyện tập từ vựng ${langVi} trong ngữ cảnh văn bản.`
                   : "Generate a context to practice vocabulary inside an IELTS Academic Reading passage."}
               </div>
             )}
@@ -6691,10 +7152,10 @@ function GlobalAgentPanel({
           <section className="reading-panel">
             <div className="drill-toolbar">
               <div>
-                <h3>{isChinese ? "Bài đọc Hán ngữ" : "Article Practice"}</h3>
+                <h3>{viUi ? `Bài đọc ${langTitleVi}` : "Article Practice"}</h3>
                 <p>
-                  {isChinese
-                    ? "Tạo bài đọc ngắn tiếng Trung có giải thích từ vựng và câu hỏi ngữ cảnh."
+                  {viUi
+                    ? `Tạo bài đọc ngắn ${langVi} có giải thích từ vựng và câu hỏi ngữ cảnh.`
                     : "Generate a short business article with vocabulary notes and context questions."}
                 </p>
               </div>
@@ -6707,10 +7168,10 @@ function GlobalAgentPanel({
                 >
                   {sending ? <RefreshCw className="spin" /> : null}
                   {sending
-                    ? (isChinese ? "Đang tạo..." : "Generating...")
+                    ? (viUi ? "Đang tạo..." : "Generating...")
                     : articlePractice
-                      ? (isChinese ? "Bài mới" : "New article")
-                      : (isChinese ? "Tạo bài đọc" : "Generate article")}
+                      ? (viUi ? "Bài mới" : "New article")
+                      : (viUi ? "Tạo bài đọc" : "Generate article")}
                 </button>
               </div>
             </div>
@@ -6736,7 +7197,7 @@ function GlobalAgentPanel({
               />
             ) : (
               <div className="chat-notice">
-                {isChinese
+                {viUi
                   ? "Tạo bài đọc ngắn để học từ vựng trong ngữ cảnh trước khi làm bài tập đọc hiểu."
                   : "Generate an article to study vocabulary in context before doing test-style reading."}
               </div>
@@ -6844,10 +7305,10 @@ function GlobalAgentPanel({
                   className={`agent-toolbar-cta compact-action ${conversation ? "is-secondary" : "is-primary"}`}
                   onClick={generateConversation}
                   disabled={sending || !activeVocabularyIndex.length}
-                  title={conversation ? (isChinese ? "Đoạn mới" : "New conversation") : (isChinese ? "Tạo hội thoại" : "Generate conversation")}
+                  title={conversation ? (viUi ? "Đoạn mới" : "New conversation") : (viUi ? "Tạo hội thoại" : "Generate conversation")}
                 >
                   {sending ? <RefreshCw className="spin" /> : null}
-                  {sending ? (isChinese ? "Đang tạo..." : "Gen...") : (isChinese ? "Đoạn mới" : "New")}
+                  {sending ? (viUi ? "Đang tạo..." : "Gen...") : (viUi ? "Đoạn mới" : "New")}
                 </button>
               </div>
             </div>
@@ -6864,8 +7325,8 @@ function GlobalAgentPanel({
               />
             ) : (
               <div className="chat-notice">
-                {isChinese
-                  ? "Tạo đoạn hội thoại tiếng Trung thực tế (chào hỏi, mua sắm, ăn uống, du lịch) để nghe và luyện phát âm."
+                {viUi
+                  ? `Tạo đoạn hội thoại ${langVi} thực tế (chào hỏi, mua sắm, ăn uống, du lịch) để nghe và luyện phát âm.`
                   : "Generate an everyday listening passage to hear the full context or replay a section."}
               </div>
             )}
@@ -6983,7 +7444,7 @@ function ConversationCard({
           <div className="conversation-article-body">
             {conversation.lines.map((line) => (
               <div key={line.id} className="conversation-article-line">
-                <p className="conversation-article-paragraph" lang={language === "zh-CN" ? "zh-CN" : undefined}>
+                <p className="conversation-article-paragraph" lang={language === "en" ? undefined : languageInfo(language).speechLang} dir={languageInfo(language).rtl ? "rtl" : undefined}>
                   {renderHighlightedVocabulary(line.text, line.vocabulary, vocabularyPartOfSpeech)}
                 </p>
                 {line.pinyin ? (
@@ -7047,7 +7508,7 @@ function ConversationCard({
                     )}
                   </button>
                 </div>
-                <p className="conversation-line-text" lang={language === "zh-CN" ? "zh-CN" : undefined}>
+                <p className="conversation-line-text" lang={language === "en" ? undefined : languageInfo(language).speechLang} dir={languageInfo(language).rtl ? "rtl" : undefined}>
                   {renderHighlightedVocabulary(line.text, line.vocabulary, vocabularyPartOfSpeech)}
                 </p>
                 {line.pinyin ? (
@@ -7150,7 +7611,15 @@ function ChatPanel({
         messages: [
           {
             role: "system",
-            content: (card.language === "zh-CN"
+            content: (genericLanguage(card.language)
+              ? [
+                  `Create 3 short follow-up prompt suggestions for a Vietnamese learner of ${languageInfo(card.language).nameEn} using this vocabulary dictionary chat.`,
+                  "Return only JSON in this exact shape: {\"suggestions\":[\"...\",\"...\",\"...\"]}.",
+                  "Suggestions should help learn meaning, pronunciation, example sentences, collocations, confusing words, or quick practice.",
+                  "Write suggestions in Vietnamese so they are natural for the learner to click.",
+                  `Current ${languageInfo(card.language).nameEn} word: ${card.word}`,
+                ]
+              : card.language === "zh-CN"
               ? [
                   "Create 3 short follow-up prompt suggestions for a Chinese / Hán ngữ learner using this vocabulary dictionary chat.",
                   "Return only JSON in this exact shape: {\"suggestions\":[\"...\",\"...\",\"...\"]}.",
@@ -7264,7 +7733,7 @@ function ChatPanel({
     <section className={`drawer agent-drawer open ${card.language === "zh-CN" ? "is-chinese" : ""}`} data-language={card.language} aria-label="Agent Assistant">
       <header className="viewer-header">
         <div>
-          <p className="eyebrow">{card.language === "zh-CN" ? "Trợ lý Hán ngữ" : "Agent Assistant"}</p>
+          <p className="eyebrow">{card.language === "en" ? "Agent Assistant" : `Trợ lý ${languageTitleVi(card.language)}`}</p>
           <h2>{card.word}</h2>
           <p>Settings are stored locally in this browser.</p>
         </div>
@@ -7278,7 +7747,9 @@ function ChatPanel({
       <div className={`chat-messages global-chat-messages ${card.language === "zh-CN" ? "chinese-chat-messages" : ""}`}>
         {!messages.length ? (
           <div className="chat-notice">
-            {card.language === "zh-CN"
+            {genericLanguage(card.language)
+              ? "Hỏi về ý nghĩa, phát âm, ngữ pháp, câu ví dụ hoặc cách dùng."
+              : card.language === "zh-CN"
               ? "Hỏi về ý nghĩa, Pinyin, âm Hán Việt, bộ thủ, câu ví dụ hoặc cách dùng HSK."
               : "Ask about meaning, grammar, collocations, examples, or IELTS traps."}
           </div>
@@ -7342,7 +7813,7 @@ function ChatPanel({
             className="global-chat-input"
             value={input}
             rows={2}
-            placeholder={card.language === "zh-CN" ? "Hỏi về chữ Hán, Pinyin, nghĩa…" : "Ask about this word…"}
+            placeholder={genericLanguage(card.language) ? "Hỏi về từ này…" : card.language === "zh-CN" ? "Hỏi về chữ Hán, Pinyin, nghĩa…" : "Ask about this word…"}
             aria-describedby="word-chat-keyboard-hint"
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {

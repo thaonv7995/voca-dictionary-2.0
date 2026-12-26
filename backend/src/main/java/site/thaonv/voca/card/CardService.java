@@ -46,14 +46,41 @@ public class CardService {
         return slug.isBlank() ? "word" : slug;
     }
 
+    /** Canonical language code of a stored or filter value; unknown or missing values mean English. */
     public static String normalizeLanguage(String language) {
-        return "zh-CN".equalsIgnoreCase(language) || "zh".equalsIgnoreCase(language) ? "zh-CN" : "en";
+        return Languages.of(language).code();
+    }
+
+    /**
+     * Canonical language code of a value a client asked to create a card in. A missing value means
+     * English, but an unknown one is rejected so a word is never filed under the wrong language.
+     */
+    public static String requireLanguage(String language) {
+        if (language == null || language.isBlank()) {
+            return Languages.DEFAULT;
+        }
+        return Languages.find(language)
+                .orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, "UNSUPPORTED_LANGUAGE",
+                        "Unsupported language '" + language.trim() + "'. Supported: " + Languages.supportedCodes() + "."))
+                .code();
     }
 
     public static String slugFor(String language, String word) {
-        String normalizedLanguage = normalizeLanguage(language);
-        String slug = slugify(word);
-        return "zh-CN".equals(normalizedLanguage) ? "zh-" + slug : slug;
+        return Languages.of(language).slugPrefix() + slugify(word);
+    }
+
+    /** The slug for a new card: derived from the word, or a client-supplied one made safe. */
+    static String slugFromInput(String language, String rawSlug, String word) {
+        if (rawSlug == null || rawSlug.isBlank()) {
+            return slugFor(language, word);
+        }
+        String prefix = Languages.of(language).slugPrefix();
+        if (prefix.endsWith("_")) {
+            // slugify() would turn the "_" of the language prefix into "-"; keep the prefix intact.
+            String rest = rawSlug.startsWith(prefix) ? rawSlug.substring(prefix.length()) : rawSlug;
+            return prefix + slugify(rest);
+        }
+        return slugify(rawSlug);
     }
 
     /**
@@ -223,10 +250,8 @@ public class CardService {
         if (input.word() == null || input.word().isBlank()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "MISSING_WORD", "word is required.");
         }
-        String language = normalizeLanguage(input.language());
-        String slug = input.slug() == null || input.slug().isBlank()
-                ? slugFor(language, input.word())
-                : slugify(input.slug());
+        String language = requireLanguage(input.language());
+        String slug = slugFromInput(language, input.slug(), input.word());
         if (cards.existsByOwnerIdAndLanguageAndWordIgnoreCase(ownerId, language, input.word().trim())
                 || cards.existsByOwnerIdAndSlugIgnoreCase(ownerId, slug)) {
             throw new ApiException(HttpStatus.CONFLICT, "CARD_EXISTS", "Từ '" + slug + "' đã có trong danh sách của bạn.");

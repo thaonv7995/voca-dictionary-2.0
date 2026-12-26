@@ -49,6 +49,44 @@ class PracticeSupportTest {
     }
 
     @Test
+    void otherLanguagesGetPromptsInTheirOwnLanguageWithVietnameseExplanations() {
+        List<String> index = List.of("猫", "食べる");
+
+        String assistant = prompts.assistantSystemPrompt("ja");
+        assertTrue(assistant.contains("Japanese tutor for Vietnamese learners"));
+        assertTrue(assistant.contains("Romaji"));
+
+        String card = prompts.cardCreationPrompt(List.of("猫"), "ja");
+        assertTrue(card.contains("Japanese vocabulary card data"));
+        assertTrue(card.contains("Hepburn romaji"));
+        assertTrue(card.contains("Japanese sentence | Kana · Romaji | Vietnamese translation"));
+        assertFalse(card.contains("IELTS"));
+
+        String french = prompts.cardCreationPrompt(List.of("pomme"), "fr");
+        assertTrue(french.contains("French sentence | Vietnamese translation"));
+        assertTrue(french.contains("IPA"));
+        assertFalse(french.contains("Pinyin"));
+
+        String drill = prompts.drillPrompt(index, "猫", 3, "All", "none", "ja");
+        assertTrue(drill.contains("everyday Japanese vocabulary practice"));
+        assertFalse(drill.contains("IELTS"));
+        assertFalse(drill.contains("Hán ngữ"));
+
+        String reading = prompts.readingPrompt(List.of("Haus"), null, "part7", "All", "none", "de");
+        assertTrue(reading.contains("German reading full passage"));
+        assertTrue(reading.contains("de_passage"));
+        assertTrue(reading.contains("160-280 words"));
+
+        String article = prompts.articlePrompt(index, null, "All", "none", "ko");
+        assertTrue(article.contains("ko_article"));
+        assertTrue(article.contains("150-250 characters"));
+
+        String speaking = prompts.speakingPrompt(List.of("casa"), null, "All", "none", "es");
+        assertTrue(speaking.contains("Spanish speaking/shadowing"));
+        assertFalse(speaking.contains("IELTS"));
+    }
+
+    @Test
     void preservesEnglishPromptsByDefault() {
         assertTrue(prompts.assistantSystemPrompt(null).contains("IELTS vocabulary tutor"));
         assertTrue(prompts.drillPrompt(List.of("mitigate"), null, 5, "All", "none", "en")

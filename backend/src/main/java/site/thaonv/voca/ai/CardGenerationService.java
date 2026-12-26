@@ -86,7 +86,7 @@ public class CardGenerationService {
     /** Synchronous creation: returns the finished card (the caller waits for the LLM). */
     public CardDto createFromWord(Long userId, String word, String requestedLanguage, boolean preserveWord) {
         String w = requireWord(word);
-        String language = CardService.normalizeLanguage(requestedLanguage);
+        String language = CardService.requireLanguage(requestedLanguage);
         Card own = retryableOwnCard(userId, language, w);
         if (own == null) {
             CardDto copied = copyExisting(userId, language, w);
@@ -111,7 +111,7 @@ public class CardGenerationService {
      */
     public CardDto createFromWordAsync(Long userId, String word, String requestedLanguage) {
         String w = requireWord(word);
-        String language = CardService.normalizeLanguage(requestedLanguage);
+        String language = CardService.requireLanguage(requestedLanguage);
         Card own = retryableOwnCard(userId, language, w);
         if (own == null) {
             CardDto copied = copyExisting(userId, language, w);

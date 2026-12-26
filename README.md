@@ -28,7 +28,9 @@
 
 - **Đa người dùng** — JWT (access + refresh xoay vòng), bcrypt, vai trò `ADMIN`.
 - **Kho từ riêng theo user** — mỗi tài khoản có danh sách độc lập (tìm kiếm/lọc, flashcard, cấp độ, tạo thẻ bằng AI, phát âm). Nội dung một từ chỉ sinh bằng LLM **một lần**, user khác thêm cùng từ sẽ được **copy** (tiết kiệm token).
-- **English và Hán ngữ** — chuyển nhanh giữa hai kho từ trên cùng giao diện; thẻ Hán ngữ có pinyin, nghĩa Việt, một ví dụ ngắn, phát âm Mandarin và ô tập viết Hán tự.
+- **18 ngôn ngữ học** — English, 中文, 日本語, 한국어, Français, Deutsch, Español, Italiano, Português, Русский, ไทย, Bahasa Indonesia, العربية, हिन्दी, Türkçe, Nederlands, Polski, Svenska. Nghĩa và giải thích luôn bằng tiếng Việt; mỗi ngôn ngữ có kho từ, cách đọc (IPA, pinyin, kana, romaja, phiên âm Latin…) và giọng đọc riêng.
+- **Chọn ngôn ngữ khi bắt đầu** — tài khoản chưa cài đặt sẽ được hỏi muốn học ngôn ngữ nào (chọn một hoặc nhiều); đổi lại bất cứ lúc nào ở nút cạnh bộ chuyển ngôn ngữ hoặc trong Settings → Học tập. Bỏ chọn một ngôn ngữ chỉ ẩn kho từ đó, không xóa thẻ.
+- **English và Hán ngữ chuyên sâu** — hai ngôn ngữ này giữ giao diện và prompt riêng (IELTS cho English; pinyin, Hán Việt, ô tập viết Hán tự và phiếu A4 cho Hán ngữ). Các ngôn ngữ còn lại dùng chung một bộ prompt theo hồ sơ ngôn ngữ.
 - **Mobile Hán ngữ** — kế hoạch triển khai parity với web nằm tại [`docs/ios-hanzi-plan.md`](docs/ios-hanzi-plan.md).
 - **Spaced repetition (FSRS-5)** — tính phía server: độ ổn định/độ khó, thẻ đến hạn, thống kê.
 - **Trợ lý AI (streaming)** — hỏi đáp, quiz, sinh bài luyện tập (drills/reading) qua SSE.
@@ -131,6 +133,14 @@ Tất cả qua biến môi trường (đều có mặc định để chạy ngay
 | `VOCA_AUDIO_MAX_CACHE_MB` | `2048` | Dung lượng tối đa của kho audio; vượt ngưỡng thì xóa bản ít dùng nhất. `0` = không giới hạn. |
 | `VOCA_SLOW_REQUEST_MS` | `1000` | Ghi log các request `/api`, `/v1` chậm hơn ngưỡng này (kèm thời gian gọi LLM/TTS). `0` = tắt. |
 
+**Lưu ý khi nâng cấp từ 2.7.0 lên bản có đa ngôn ngữ:**
+
+- Migration `V6` thêm cột `user_settings.learning_languages`. Tài khoản cũ có giá trị `null`, nên lần mở web
+  kế tiếp sẽ thấy bảng chọn ngôn ngữ với các ngôn ngữ đang có thẻ được đánh dấu sẵn. Thẻ và cài đặt cũ giữ nguyên.
+- Slug thẻ: English giữ nguyên (`resilient`), Hán ngữ giữ tiền tố `zh-` (`zh-你好`), ngôn ngữ khác dùng
+  `<mã>_<từ>` (`ja_ありがとう`, `fr_bonjour`) — cùng một chữ ở hai ngôn ngữ không đè lên nhau.
+- Ứng dụng iOS/macOS và Chrome extension chưa có bảng chọn ngôn ngữ; hai nơi này vẫn chỉ làm việc với English và Hán ngữ.
+
 **Lưu ý khi nâng cấp từ 2.6.3 trở về trước lên 2.7.0:**
 
 - Sao lưu database trước khi nâng cấp. Migration thêm cột vào bảng `cards` và API key LLM/TTS của người dùng
@@ -152,10 +162,11 @@ Tải tài liệu API (.md)** — hoặc `GET /api/docs/v1`. OpenAPI: `/swagger-
 | Method | Path | Scope |
 |--------|------|-------|
 | GET | `/v1/health` | — |
+| GET | `/v1/languages` (danh sách ngôn ngữ hỗ trợ) | API key hợp lệ bất kỳ |
 | GET | `/v1/cards` (`?ifChangedSince=`) | `cards:read` |
 | GET | `/v1/cards/lookup?word=` | `cards:read` |
 | GET | `/v1/cards/{slug}` | `cards:read` |
-| POST | `/v1/cards/create` (`"async": true` → trả 202 ngay, sinh nội dung ở nền) | `cards:create` |
+| POST | `/v1/cards/create` (`"language"`: mã ngôn ngữ, mặc định `en`, mã lạ → 400 `UNSUPPORTED_LANGUAGE`; `"async": true` → trả 202 ngay, sinh nội dung ở nền) | `cards:create` |
 | GET | `/v1/audio/{id}` (`?generate=true` → sinh và trả MP3 trong một lần gọi) | `audio:read` |
 | POST | `/v1/audio/{id}` | `audio:read` |
 | POST | `/v1/practice/{drills,reading}` (SSE) | `practice:generate` |
@@ -169,7 +180,7 @@ Tải tài liệu API (.md)** — hoặc `GET /api/docs/v1`. OpenAPI: `/swagger-
 | Cards | `GET /api/cards` (`?ifChangedSince=`) · `POST /api/cards` · `GET/DELETE /api/cards/{slug}` · `PATCH /api/cards/{slug}/level` · `POST /api/cards/create` · `POST /api/cards/fill-meanings` |
 | Học tập | `POST /api/review` · `GET /api/study/due` · `GET /api/study/stats` |
 | AI | `POST /api/chat/completions` (SSE) · `POST /api/tts` · `GET/POST /api/audio/{id}` |
-| Settings | `GET/PUT /api/user/settings` |
+| Settings | `GET/PUT /api/user/settings` (gồm `learningLanguages` và giọng theo ngôn ngữ `voices.languageVoices`) · `GET /api/languages` |
 | API key | `GET/POST /api/user/api-keys` · `POST /api/user/api-keys/{id}/revoke` · `DELETE /api/user/api-keys/{id}` |
 | Tài liệu | `GET /api/docs/v1` |
 | Admin | `POST/GET /api/admin/users` · `PATCH/DELETE /api/admin/users/{id}` · `/api/admin/api-clients` · `/api/admin/api-keys` |

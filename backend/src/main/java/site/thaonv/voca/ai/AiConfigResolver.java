@@ -4,9 +4,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
+import site.thaonv.voca.card.Languages;
 import site.thaonv.voca.common.ApiException;
 import site.thaonv.voca.settings.SettingsService;
 import site.thaonv.voca.settings.UserSettings;
+
+import java.util.Map;
 
 /** Resolves effective LLM/TTS config: per-user server-held settings override env defaults. */
 @Component
@@ -85,22 +88,30 @@ public class AiConfigResolver {
     }
 
     /**
-     * Default voice for a card's language. Chinese words read by an English voice are unusable, so
-     * zh-CN cards use the user's configured Chinese voice, or the stock edge-tts one when the
-     * server speaks edge-tts. Null means "use the configured default voice".
+     * Default voice for a card's language. A word read by a voice of another language is unusable,
+     * so non-English cards use the voice the user picked for that language
+     * ({@code voices.languageVoices[code]}, or {@code voices.chineseModel} for Chinese), or the stock
+     * edge-tts voice of that language when the server speaks edge-tts. Null means "use the
+     * configured default voice".
      */
     public String voiceForLanguage(Long userId, String language) {
-        if (language == null || !language.toLowerCase().startsWith("zh")) {
+        Languages.Language lang = Languages.find(language).orElse(null);
+        if (lang == null || Languages.DEFAULT.equals(lang.code())) {
             return null;
         }
         if (userId != null) {
-            UserSettings s = settings.getOrCreate(userId);
-            Object chinese = s.getVoices() != null ? s.getVoices().get("chineseModel") : null;
-            if (chinese instanceof String m && notBlank(m)) {
-                return m.trim();
+            Map<String, Object> voices = settings.getOrCreate(userId).getVoices();
+            if (voices != null) {
+                if (voices.get("languageVoices") instanceof Map<?, ?> perLanguage
+                        && perLanguage.get(lang.code()) instanceof String m && notBlank(m)) {
+                    return m.trim();
+                }
+                if (Languages.CHINESE.equals(lang.code()) && voices.get("chineseModel") instanceof String m && notBlank(m)) {
+                    return m.trim();
+                }
             }
         }
-        return resolveTts(userId).model().startsWith("edge-tts/") ? "edge-tts/zh-CN-XiaoxiaoNeural" : null;
+        return resolveTts(userId).model().startsWith("edge-tts/") ? "edge-tts/" + lang.voiceFemale() : null;
     }
 
     public TtsConfig resolveTts(Long userId) {
