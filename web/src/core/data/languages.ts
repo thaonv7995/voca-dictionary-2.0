@@ -3,8 +3,7 @@
  * language being learned. Keep in sync with backend `site.thaonv.voca.card.Languages`.
  */
 export const languageCodes = [
-  "en", "zh-CN", "ja", "ko", "fr", "de", "es", "it", "pt",
-  "ru", "th", "id", "ar", "hi", "tr", "nl", "pl", "sv",
+  "en", "zh-CN", "ja", "ko", "fr", "de", "es", "it", "pt", "ru",
 ] as const;
 
 export type CardLanguage = (typeof languageCodes)[number];
@@ -45,14 +44,6 @@ export const languages: readonly LanguageInfo[] = [
   { code: "it", nameEn: "Italian", nativeName: "Italiano", nameVi: "Tiếng Ý", writing: "standard Italian spelling with accents", reading: ipa, readingLabel: "IPA", latinScript: true, countsCharacters: false, speechLang: "it-IT", voiceFemale: "it-IT-IsabellaNeural", voiceMale: "it-IT-DiegoNeural" },
   { code: "pt", nameEn: "Portuguese", nativeName: "Português", nameVi: "Tiếng Bồ Đào Nha", writing: "standard Portuguese spelling with accents", reading: ipa, readingLabel: "IPA", latinScript: true, countsCharacters: false, speechLang: "pt-BR", voiceFemale: "pt-BR-FranciscaNeural", voiceMale: "pt-BR-AntonioNeural" },
   { code: "ru", nameEn: "Russian", nativeName: "Русский", nameVi: "Tiếng Nga", writing: "Cyrillic script", reading: "a Latin transliteration with the stressed vowel marked by an acute accent", readingLabel: "Latinh hóa", latinScript: false, countsCharacters: false, speechLang: "ru-RU", voiceFemale: "ru-RU-SvetlanaNeural", voiceMale: "ru-RU-DmitryNeural" },
-  { code: "th", nameEn: "Thai", nativeName: "ไทย", nameVi: "Tiếng Thái", writing: "Thai script", reading: "a romanization with tone marks", readingLabel: "Latinh hóa", latinScript: false, countsCharacters: true, speechLang: "th-TH", voiceFemale: "th-TH-PremwadeeNeural", voiceMale: "th-TH-NiwatNeural" },
-  { code: "id", nameEn: "Indonesian", nativeName: "Bahasa Indonesia", nameVi: "Tiếng Indonesia", writing: "standard Indonesian spelling", reading: ipa, readingLabel: "IPA", latinScript: true, countsCharacters: false, speechLang: "id-ID", voiceFemale: "id-ID-GadisNeural", voiceMale: "id-ID-ArdiNeural" },
-  { code: "ar", nameEn: "Modern Standard Arabic", nativeName: "العربية", nameVi: "Tiếng Ả Rập", writing: "Arabic script with full vowel marks (tashkeel)", reading: "a Latin transliteration", readingLabel: "Latinh hóa", latinScript: false, countsCharacters: false, speechLang: "ar-SA", voiceFemale: "ar-SA-ZariyahNeural", voiceMale: "ar-SA-HamedNeural", rtl: true },
-  { code: "hi", nameEn: "Hindi", nativeName: "हिन्दी", nameVi: "Tiếng Hindi", writing: "Devanagari script", reading: "an IAST-style Latin transliteration", readingLabel: "Latinh hóa", latinScript: false, countsCharacters: false, speechLang: "hi-IN", voiceFemale: "hi-IN-SwaraNeural", voiceMale: "hi-IN-MadhurNeural" },
-  { code: "tr", nameEn: "Turkish", nativeName: "Türkçe", nameVi: "Tiếng Thổ Nhĩ Kỳ", writing: "standard Turkish spelling", reading: ipa, readingLabel: "IPA", latinScript: true, countsCharacters: false, speechLang: "tr-TR", voiceFemale: "tr-TR-EmelNeural", voiceMale: "tr-TR-AhmetNeural" },
-  { code: "nl", nameEn: "Dutch", nativeName: "Nederlands", nameVi: "Tiếng Hà Lan", writing: "standard Dutch spelling", reading: ipa, readingLabel: "IPA", latinScript: true, countsCharacters: false, speechLang: "nl-NL", voiceFemale: "nl-NL-ColetteNeural", voiceMale: "nl-NL-MaartenNeural" },
-  { code: "pl", nameEn: "Polish", nativeName: "Polski", nameVi: "Tiếng Ba Lan", writing: "standard Polish spelling with diacritics", reading: ipa, readingLabel: "IPA", latinScript: true, countsCharacters: false, speechLang: "pl-PL", voiceFemale: "pl-PL-ZofiaNeural", voiceMale: "pl-PL-MarekNeural" },
-  { code: "sv", nameEn: "Swedish", nativeName: "Svenska", nameVi: "Tiếng Thụy Điển", writing: "standard Swedish spelling", reading: ipa, readingLabel: "IPA", latinScript: true, countsCharacters: false, speechLang: "sv-SE", voiceFemale: "sv-SE-SofieNeural", voiceMale: "sv-SE-MattiasNeural" },
 ];
 
 const byKey = new Map<string, LanguageInfo>(languages.map((language) => [language.code.toLowerCase(), language]));

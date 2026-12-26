@@ -261,7 +261,7 @@ public class ApiDocsController {
             | Trường (body) | Bắt buộc | Kiểu | Mô tả |
             |---------------|----------|------|-------|
             | word | có | string | Từ/cụm từ cần tạo thẻ |
-            | language | không | string | Mã ngôn ngữ của từ: `en` (mặc định), `zh-CN`, `ja`, `ko`, `fr`, `de`, `es`, `it`, `pt`, `ru`, `th`, `id`, `ar`, `hi`, `tr`, `nl`, `pl`, `sv`. Mã lạ trả 400 `UNSUPPORTED_LANGUAGE`. Danh sách đầy đủ: `GET /v1/languages` |
+            | language | không | string | Mã ngôn ngữ của từ: `en` (mặc định), `zh-CN`, `ja`, `ko`, `fr`, `de`, `es`, `it`, `pt`, `ru`. Mã lạ trả 400 `UNSUPPORTED_LANGUAGE`. Danh sách đầy đủ: `GET /v1/languages` |
             | async | không | boolean | `true` → lưu từ ngay, sinh nội dung ở nền (khuyên dùng). Mặc định `false`. |
 
             **Cách nhanh (khuyên dùng) — `async: true`:** server lưu từ và trả **202** ngay (vài chục ms)

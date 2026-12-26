@@ -81,26 +81,7 @@ public final class Languages {
                     IPA, "IPA", true, false, "pt-BR-FranciscaNeural", "pt-BR-AntonioNeural"),
             new Language("ru", "Russian", "Русский", "Tiếng Nga", "Cyrillic script",
                     "a Latin transliteration with the stressed vowel marked by an acute accent", "Latinh hóa", false, false,
-                    "ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural"),
-            new Language("th", "Thai", "ไทย", "Tiếng Thái", "Thai script",
-                    "a romanization with tone marks", "Latinh hóa", false, true,
-                    "th-TH-PremwadeeNeural", "th-TH-NiwatNeural"),
-            new Language("id", "Indonesian", "Bahasa Indonesia", "Tiếng Indonesia", "standard Indonesian spelling",
-                    IPA, "IPA", true, false, "id-ID-GadisNeural", "id-ID-ArdiNeural"),
-            new Language("ar", "Modern Standard Arabic", "العربية", "Tiếng Ả Rập", "Arabic script with full vowel marks (tashkeel)",
-                    "a Latin transliteration", "Latinh hóa", false, false,
-                    "ar-SA-ZariyahNeural", "ar-SA-HamedNeural"),
-            new Language("hi", "Hindi", "हिन्दी", "Tiếng Hindi", "Devanagari script",
-                    "an IAST-style Latin transliteration", "Latinh hóa", false, false,
-                    "hi-IN-SwaraNeural", "hi-IN-MadhurNeural"),
-            new Language("tr", "Turkish", "Türkçe", "Tiếng Thổ Nhĩ Kỳ", "standard Turkish spelling",
-                    IPA, "IPA", true, false, "tr-TR-EmelNeural", "tr-TR-AhmetNeural"),
-            new Language("nl", "Dutch", "Nederlands", "Tiếng Hà Lan", "standard Dutch spelling",
-                    IPA, "IPA", true, false, "nl-NL-ColetteNeural", "nl-NL-MaartenNeural"),
-            new Language("pl", "Polish", "Polski", "Tiếng Ba Lan", "standard Polish spelling with diacritics",
-                    IPA, "IPA", true, false, "pl-PL-ZofiaNeural", "pl-PL-MarekNeural"),
-            new Language("sv", "Swedish", "Svenska", "Tiếng Thụy Điển", "standard Swedish spelling",
-                    IPA, "IPA", true, false, "sv-SE-SofieNeural", "sv-SE-MattiasNeural"));
+                    "ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural"));
 
     private static final Map<String, Language> BY_KEY = index();
 

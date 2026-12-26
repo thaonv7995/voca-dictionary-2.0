@@ -1256,14 +1256,6 @@ const voiceSamples: Partial<Record<CardLanguage, string>> = {
   it: "Ciao, questa è una prova della voce.",
   pt: "Olá, este é um teste de voz.",
   ru: "Здравствуйте, это проверка голоса.",
-  th: "สวัสดี นี่คือการทดสอบเสียง",
-  id: "Halo, ini adalah tes suara.",
-  ar: "مرحبا، هذا اختبار للصوت.",
-  hi: "नमस्ते, यह आवाज़ का परीक्षण है।",
-  tr: "Merhaba, bu bir ses testidir.",
-  nl: "Hallo, dit is een stemtest.",
-  pl: "Cześć, to jest test głosu.",
-  sv: "Hej, det här är ett rösttest.",
 };
 
 /** The voices offered to the LLM (and the settings screen) for one language. */

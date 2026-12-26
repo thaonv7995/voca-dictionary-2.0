@@ -23,7 +23,7 @@ class LanguagesTest {
             assertFalse(l.nativeName().isBlank());
             assertTrue(l.voiceFemale().endsWith("Neural") && l.voiceMale().endsWith("Neural"));
         }
-        assertEquals(18, codes.size());
+        assertEquals(10, codes.size());
     }
 
     @Test
