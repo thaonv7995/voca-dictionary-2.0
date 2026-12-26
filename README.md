@@ -88,7 +88,7 @@ cd ../web && npm install && npm run dev
 ```bash
 cd web && npm run build                    # → web/dist
 cd ../backend && ./gradlew bootJar         # nhúng web/dist vào jar
-java -jar build/libs/voca-backend-2.7.0.jar
+java -jar build/libs/voca-backend-2.8.0.jar
 ```
 
 GitHub Actions đóng gói JAR, installer và `voca-chrome.zip` khi push tag `v*.*.*` (`.github/workflows/release.yml`).
@@ -133,7 +133,7 @@ Tất cả qua biến môi trường (đều có mặc định để chạy ngay
 | `VOCA_AUDIO_MAX_CACHE_MB` | `2048` | Dung lượng tối đa của kho audio; vượt ngưỡng thì xóa bản ít dùng nhất. `0` = không giới hạn. |
 | `VOCA_SLOW_REQUEST_MS` | `1000` | Ghi log các request `/api`, `/v1` chậm hơn ngưỡng này (kèm thời gian gọi LLM/TTS). `0` = tắt. |
 
-**Lưu ý khi nâng cấp từ 2.7.0 lên bản có đa ngôn ngữ:**
+**Lưu ý khi nâng cấp từ 2.7.0 lên 2.8.0 (đa ngôn ngữ):**
 
 - Migration `V6` thêm cột `user_settings.learning_languages`. Tài khoản cũ có giá trị `null`, nên lần mở web
   kế tiếp sẽ thấy bảng chọn ngôn ngữ với các ngôn ngữ đang có thẻ được đánh dấu sẵn. Thẻ và cài đặt cũ giữ nguyên.

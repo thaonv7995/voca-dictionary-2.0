@@ -162,7 +162,7 @@ public class ApiDocsController {
               "status": 200,
               "code": "OK",
               "message": "Success",
-              "data": { "status": "ok", "service": "voca-api", "storage": "postgres", "version": "2.0", "appVersion": "2.7.0" }
+              "data": { "status": "ok", "service": "voca-api", "storage": "postgres", "version": "2.0", "appVersion": "2.8.0" }
             }
             ```
             `version` là thế hệ API (không đổi); `appVersion` là bản phát hành đang chạy trên server.
