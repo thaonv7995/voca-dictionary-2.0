@@ -94,6 +94,10 @@ public class Card {
     @Column(name = "has_html", nullable = false)
     private boolean hasHtml = false;
 
+    /** ready | pending (the LLM is still writing the content) | failed (creating the word again retries). */
+    @Column(name = "generation_status", nullable = false)
+    private String generationStatus = "ready";
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 }

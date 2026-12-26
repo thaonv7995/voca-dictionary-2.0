@@ -126,10 +126,13 @@ public class ApiDocsController {
             | HTTP | code | Ý nghĩa | Cách xử lý |
             |------|------|---------|------------|
             | 200 | — | Thành công | — |
+            | 202 | — | Đã nhận, đang xử lý nền (tạo thẻ với `async:true`) | Đọc lại thẻ để biết khi nào xong |
+            | 304 | — | Audio chưa đổi so với `If-None-Match` | Dùng bản đã lưu |
             | 400 | MISSING_WORD, INVALID_LEVEL, ... | Tham số không hợp lệ | Kiểm tra tham số/body |
             | 401 | UNAUTHORIZED | Thiếu / sai / key đã bị thu hồi | Kiểm tra header & tính hợp lệ của key |
             | 403 | FORBIDDEN | Key không đủ quyền cho endpoint | Tạo key với quyền phù hợp |
-            | 404 | NOT_FOUND, AUDIO_NOT_FOUND | Không tìm thấy tài nguyên | Kiểm tra slug/id; audio cần POST tạo trước |
+            | 404 | NOT_FOUND, AUDIO_NOT_FOUND | Không tìm thấy tài nguyên | Kiểm tra slug/id; audio: `GET ?generate=true` hoặc POST tạo trước |
+            | 409 | CARD_EXISTS | Từ đã có trong danh sách (kể cả đang được tạo) | Dùng thẻ hiện có |
             | 429 | RATE_LIMITED | Vượt giới hạn tần suất | Chờ hết phút hiện tại rồi thử lại |
             | 502 | LLM_UPSTREAM_ERROR | Lỗi kết nối hoặc phản hồi từ nhà cung cấp AI | Kiểm tra thông báo và cấu hình AI |
             | 503 | LLM_NOT_CONFIGURED, TTS_NOT_CONFIGURED | Server chưa cấu hình LLM/TTS | Liên hệ chủ Voca cấu hình |
@@ -159,9 +162,10 @@ public class ApiDocsController {
               "status": 200,
               "code": "OK",
               "message": "Success",
-              "data": { "status": "ok", "service": "voca-api", "storage": "postgres", "version": "2.0" }
+              "data": { "status": "ok", "service": "voca-api", "storage": "postgres", "version": "2.0", "appVersion": "2.7.0" }
             }
             ```
+            `version` là thế hệ API (không đổi); `appVersion` là bản phát hành đang chạy trên server.
 
             ---
 
@@ -178,7 +182,7 @@ public class ApiDocsController {
             **200 OK** — có thay đổi:
             ```json
             {
-              "version": "cards:40:1734300000000",
+              "version": "cards:7:40:118:25",
               "changed": true,
               "cards": [
                 {
@@ -198,10 +202,13 @@ public class ApiDocsController {
             ```
             **200 OK** — khi `ifChangedSince` trùng version hiện tại (client dùng để poll rẻ):
             ```json
-            { "version": "cards:40:1734300000000", "changed": false }
+            { "version": "cards:7:40:118:25", "changed": false }
             ```
             > Quy trình đồng bộ: lần đầu gọi không tham số, lưu lại `version`. Các lần sau gọi kèm
             > `?ifChangedSince=<version đã lưu>`; chỉ tải lại toàn bộ khi `changed:true`.
+            > `version` là chuỗi mờ (opaque) — chỉ so sánh bằng, đừng phân tích nội dung. Nó đổi khi thêm,
+            > xóa, sửa thẻ, đổi `level`, hoặc khi một thẻ `pending` được sinh xong. Gửi
+            > `Accept-Encoding: gzip` để danh sách thẻ được nén.
 
             ---
 
@@ -255,7 +262,18 @@ public class ApiDocsController {
             |---------------|----------|------|-------|
             | word | có | string | Từ/cụm từ cần tạo thẻ |
             | language | không | string | `en` (mặc định) hoặc `zh-CN` |
+            | async | không | boolean | `true` → lưu từ ngay, sinh nội dung ở nền (khuyên dùng). Mặc định `false`. |
 
+            **Cách nhanh (khuyên dùng) — `async: true`:** server lưu từ và trả **202** ngay (vài chục ms)
+            với thẻ có `generationStatus: "pending"`; LLM điền nội dung ở nền. Đọc lại
+            `GET /v1/cards/{slug}` (hoặc poll `GET /v1/cards?ifChangedSince=...`) cho tới khi
+            `generationStatus` là `ready`. Nếu là `failed`, gọi lại `POST /v1/cards/create` với cùng từ để thử lại.
+            Nếu từ đã được ai đó sinh trước, server sao chép và trả **200** `ready` luôn, không gọi LLM.
+            ```
+            curl -X POST -H "X-API-Key: voca_..." -H "Content-Type: application/json" -d '{"word":"resilient","async":true}' "__BASE__/v1/cards/create"
+            ```
+
+            **Cách cũ — không có `async`:** request chờ LLM xong rồi trả **200** với thẻ hoàn chỉnh.
             ```
             curl -X POST -H "X-API-Key: voca_..." -H "Content-Type: application/json" -d '{"word":"resilient"}' "__BASE__/v1/cards/create"
             ```
@@ -264,23 +282,36 @@ public class ApiDocsController {
             curl -X POST -H "X-API-Key: voca_..." -H "Content-Type: application/json" -d '{"word":"学习","language":"zh-CN"}' "__BASE__/v1/cards/create"
             ```
             > Endpoint này gọi LLM phía server; nếu chủ Voca chưa cấu hình LLM sẽ trả **503**
-            > `LLM_NOT_CONFIGURED`. Thời gian phản hồi có thể vài giây.
+            > `LLM_NOT_CONFIGURED` (cả hai cách đều báo ngay trong request). Không có `async`, thời gian
+            > phản hồi bằng thời gian LLM trả lời (vài giây tới vài chục giây). Từ đã có → **409** `CARD_EXISTS`.
 
             ---
 
             ### 4.6. GET /v1/audio/{id}
-            Lấy file audio phát âm **đã cache** (`audio/mpeg`). `id` thường là `slug` của thẻ.
+            Lấy file audio phát âm (`audio/mpeg`). `id` là `slug` của thẻ. Audio thuộc riêng về chủ của API key.
+
+            | Tham số (query) | Bắt buộc | Kiểu | Mô tả |
+            |-----------------|----------|------|-------|
+            | generate | không | boolean | `true` → nếu chưa có audio thì sinh luôn từ thẻ của bạn và trả về **trong một lần gọi**. |
+            | voiceModel | không | string | Giọng dùng khi phải sinh mới (chỉ có tác dụng cùng `generate=true`). |
+            | v | không | string | Giá trị `etag` của bản ghi âm; khi khớp, phản hồi được phép cache vĩnh viễn. |
 
             ```
-            curl -H "X-API-Key: voca_..." "__BASE__/v1/audio/retain" --output retain.mp3
+            curl -H "X-API-Key: voca_..." "__BASE__/v1/audio/retain?generate=true" --output retain.mp3
             ```
-            - **200 OK** → thân phản hồi là dữ liệu MP3.
-            - **404** `AUDIO_NOT_FOUND` nếu chưa có cache → hãy `POST` để sinh trước (mục 4.7).
+            - **200 OK** → thân phản hồi là dữ liệu MP3, kèm header `ETag`. Hỗ trợ `Range`.
+            - **304** nếu gửi `If-None-Match: <ETag>` và audio chưa đổi (không tải lại thân).
+            - **404** `AUDIO_NOT_FOUND` nếu chưa có audio và không gửi `generate=true`.
+            - **404** `NOT_FOUND` nếu gửi `generate=true` nhưng bạn không có thẻ mang slug đó.
+
+            > Thẻ `zh-CN` tự dùng giọng tiếng Trung (giọng Trung trong Cài đặt của chủ key, nếu có) khi
+            > không truyền `voiceModel`.
 
             ---
 
             ### 4.7. POST /v1/audio/{id}
-            Sinh (và cache) audio cho `id`. Sau khi gọi, có thể `GET /v1/audio/{id}` để tải file.
+            Bảo đảm audio cho `id` tồn tại, rồi `GET /v1/audio/{id}` để tải file. Dùng khi cần đọc một
+            văn bản tùy ý (`text`) hoặc đổi giọng; với thẻ thông thường, `GET ?generate=true` là đủ.
 
             | Trường (body) | Bắt buộc | Kiểu | Mô tả |
             |---------------|----------|------|-------|
@@ -292,9 +323,11 @@ public class ApiDocsController {
             ```
             **200 OK**
             ```json
-            { "audioUrl": "/v1/audio/retain", "id": "retain" }
+            { "audioUrl": "/v1/audio/retain", "id": "retain", "etag": "9f2c…", "cached": true }
             ```
-            > Cơ chế **cache-first**: gọi `POST` một lần để sinh & cache, các lần sau chỉ cần `GET`.
+            > Cùng văn bản + cùng giọng chỉ được tổng hợp **một lần**: gọi lại `POST` trả về ngay với
+            > `cached: true` mà không gọi nhà cung cấp TTS. Đổi `voiceModel` hoặc `text` thì `id` trỏ sang
+            > bản ghi âm mới (`etag` đổi theo).
 
             ---
 
@@ -405,6 +438,7 @@ public class ApiDocsController {
             | level | string | Trạng thái học: `new` / `learning` / `known` / `mastered` |
             | audioUrl | string | Đường dẫn audio (`/v1/audio/{slug}`) |
             | createdAt | string | Thời điểm tạo (ISO-8601 UTC) |
+            | generationStatus | string | `ready` (đầy đủ) / `pending` (đang sinh nội dung, các trường nghĩa còn trống) / `failed` (sinh lỗi — tạo lại cùng từ để thử lại) |
 
             Ví dụ đầy đủ:
             ```json
@@ -494,7 +528,11 @@ public class ApiDocsController {
 
             **Tra từ rồi phát âm:**
             1. `GET /v1/cards/lookup?word=retain` → lấy `card.slug`.
-            2. `GET /v1/audio/{slug}` → nếu 404, `POST /v1/audio/{slug}` rồi `GET` lại.
+            2. `GET /v1/audio/{slug}?generate=true` → nhận MP3 trong một lần gọi (lần sau lấy từ cache).
+
+            **Lưu từ mới mà không phải chờ:**
+            1. `POST /v1/cards/create` với `{"word":"...","async":true}` → nhận thẻ `pending` ngay (202).
+            2. Hiển thị từ ngay; đọc lại `GET /v1/cards/{slug}` sau vài giây để lấy nội dung khi `ready`.
 
             **Tạo bài quiz:**
             1. `POST /v1/practice/drills` với `{"count":5}`.

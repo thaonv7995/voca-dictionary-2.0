@@ -1211,7 +1211,7 @@ voca://quick-lookup?query={encodedQuery}
 If server-backed web links are introduced, they should map to the same canonical route model:
 
 ```text
-https://voca.thaonv.online/app/word/{userCardID}
+https://voca.thaonv.art/app/word/{userCardID}
 ```
 
 Universal links must not expose secret identifiers or authentication tokens.

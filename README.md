@@ -86,7 +86,7 @@ cd ../web && npm install && npm run dev
 ```bash
 cd web && npm run build                    # → web/dist
 cd ../backend && ./gradlew bootJar         # nhúng web/dist vào jar
-java -jar build/libs/voca-backend-2.6.3.jar
+java -jar build/libs/voca-backend-2.7.0.jar
 ```
 
 GitHub Actions đóng gói JAR, installer và `voca-chrome.zip` khi push tag `v*.*.*` (`.github/workflows/release.yml`).
@@ -119,11 +119,28 @@ Tất cả qua biến môi trường (đều có mặc định để chạy ngay
 | `DB_URL` | `jdbc:postgresql://localhost:5432/voca` | Chuỗi kết nối Postgres |
 | `DB_USERNAME` / `DB_PASSWORD` | `voca` / `voca` | Thông tin đăng nhập DB |
 | `VOCA_ADMIN_EMAIL` / `VOCA_ADMIN_PASSWORD` | `admin@voca.local` / `change-me` | Admin seed lần đầu |
-| `VOCA_JWT_ACCESS_TTL` | `43200` | TTL access token (giây, mặc định 12h) |
+| `VOCA_JWT_ACCESS_TTL` | `1800` | TTL access token (giây, mặc định 30 phút; client tự làm mới) |
 | `VOCA_LLM_BASE_URL` · `VOCA_LLM_API_KEY` · `VOCA_LLM_MODEL` | — | LLM mặc định (hoặc cấu hình theo user trong Settings) |
 | `VOCA_LLM_PAGE_BATCH_TIMEOUT` | `120s` | Thời gian chờ AI cho mỗi lô khi phân tích toàn trang. Đặt lớn hơn 0 và dưới 15 phút. Giới hạn toàn trang là 15 phút, tạo thẻ là 60 giây. |
 | `VOCA_LLM_PAGE_CONCURRENCY` | `2` | Số lô AI chạy song song cho mỗi lần phân tích trang, từ `1` đến `3`. Chọn `1` nếu nhà cung cấp giới hạn số yêu cầu đồng thời. |
 | `VOCA_TTS_BASE_URL` · `VOCA_TTS_API_KEY` | — | TTS mặc định |
+| `VOCA_JWT_SECRET` | khóa dev có sẵn | Khóa ký token đăng nhập. **Phải đặt giá trị riêng khi chạy thật** (tối thiểu 32 byte). |
+| `VOCA_SECRETS_KEY` | — | Khóa mã hóa API key LLM/TTS mà người dùng lưu trên server. Bỏ trống → suy ra từ `VOCA_JWT_SECRET`. |
+| `VOCA_LLM_CARD_MODEL` | — | Model nhanh hơn chỉ dùng để sinh thẻ từ vựng (áp dụng khi người dùng không tự chọn nhà cung cấp/model). |
+| `VOCA_AUDIO_DIR` | `./data/audio` | Thư mục lưu audio đã tổng hợp |
+| `VOCA_AUDIO_MAX_CACHE_MB` | `2048` | Dung lượng tối đa của kho audio; vượt ngưỡng thì xóa bản ít dùng nhất. `0` = không giới hạn. |
+| `VOCA_SLOW_REQUEST_MS` | `1000` | Ghi log các request `/api`, `/v1` chậm hơn ngưỡng này (kèm thời gian gọi LLM/TTS). `0` = tắt. |
+
+**Lưu ý khi nâng cấp từ 2.6.3 trở về trước lên 2.7.0:**
+
+- Sao lưu database trước khi nâng cấp. Migration thêm cột vào bảng `cards` và API key LLM/TTS của người dùng
+  được mã hóa lại khi khởi động; bản 2.6.3 trở về trước không đọc được các key đã mã hóa, nên muốn hạ cấp
+  phải khôi phục bản sao lưu.
+- Đổi `VOCA_SECRETS_KEY` (hoặc `VOCA_JWT_SECRET` khi không đặt `VOCA_SECRETS_KEY`) sang một giá trị khác hẳn
+  làm các key đã lưu không giải mã được — người dùng nhập lại key trong Settings. Riêng việc chuyển từ khóa
+  dev mặc định sang khóa thật, hoặc bổ sung `VOCA_SECRETS_KEY` lần đầu, được tự xử lý khi khởi động.
+- Audio cũ trong `VOCA_AUDIO_DIR` vẫn dùng được; audio mới nằm trong `store/` (dùng chung theo nội dung + giọng)
+  và `refs/` (theo từng người dùng).
 
 ## API
 
@@ -138,8 +155,9 @@ Tải tài liệu API (.md)** — hoặc `GET /api/docs/v1`. OpenAPI: `/swagger-
 | GET | `/v1/cards` (`?ifChangedSince=`) | `cards:read` |
 | GET | `/v1/cards/lookup?word=` | `cards:read` |
 | GET | `/v1/cards/{slug}` | `cards:read` |
-| POST | `/v1/cards/create` | `cards:create` |
-| GET/POST | `/v1/audio/{id}` | `audio:read` |
+| POST | `/v1/cards/create` (`"async": true` → trả 202 ngay, sinh nội dung ở nền) | `cards:create` |
+| GET | `/v1/audio/{id}` (`?generate=true` → sinh và trả MP3 trong một lần gọi) | `audio:read` |
+| POST | `/v1/audio/{id}` | `audio:read` |
 | POST | `/v1/practice/{drills,reading}` (SSE) | `practice:generate` |
 
 <details>
@@ -148,7 +166,7 @@ Tải tài liệu API (.md)** — hoặc `GET /api/docs/v1`. OpenAPI: `/swagger-
 | Nhóm | Endpoint |
 |------|----------|
 | Auth | `POST /api/auth/{register,login,refresh,logout}` · `GET /api/auth/me` |
-| Cards | `GET/POST /api/cards` · `GET/DELETE /api/cards/{slug}` · `PATCH /api/cards/{slug}/level` · `POST /api/cards/create` · `POST /api/cards/fill-meanings` |
+| Cards | `GET /api/cards` (`?ifChangedSince=`) · `POST /api/cards` · `GET/DELETE /api/cards/{slug}` · `PATCH /api/cards/{slug}/level` · `POST /api/cards/create` · `POST /api/cards/fill-meanings` |
 | Học tập | `POST /api/review` · `GET /api/study/due` · `GET /api/study/stats` |
 | AI | `POST /api/chat/completions` (SSE) · `POST /api/tts` · `GET/POST /api/audio/{id}` |
 | Settings | `GET/PUT /api/user/settings` |

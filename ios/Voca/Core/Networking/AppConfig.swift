@@ -7,8 +7,13 @@ import Foundation
 /// `VOCA_BASE_URL` environment variable (Scheme → Run → Arguments) to hit a staging/prod server,
 /// or dynamically configure via UI at runtime (persisted in UserDefaults).
 enum AppConfig {
-    /// Production server (used by device builds by default).
-    static let productionURL = URL(string: "https://voca.thaonv.online")!
+    /// Default production server for device builds. It is only a default: `VOCA_BASE_URL` or the
+    /// in-app "server address" setting replaces it, so self-hosted servers need no rebuild.
+    static let productionURL = URL(string: "https://voca.thaonv.art")!
+
+    /// The previous default domain, which no longer resolves. A device that saved it as its
+    /// server address is moved to the current default instead of failing every request.
+    private static let retiredHosts: Set<String> = ["voca.thaonv.online"]
 
     /// Local simulator backend URL.
     static let simulatorURL = URL(string: "http://localhost:22052")!
@@ -34,6 +39,10 @@ enum AppConfig {
         get {
             if let custom = UserDefaults.standard.string(forKey: customServerURLKey),
                let url = URL(string: custom) {
+                if let host = url.host?.lowercased(), retiredHosts.contains(host) {
+                    UserDefaults.standard.removeObject(forKey: customServerURLKey)
+                    return defaultBaseURL
+                }
                 return url
             }
             return defaultBaseURL
@@ -45,7 +54,9 @@ enum AppConfig {
 
     /// Whether a custom server URL is currently active.
     static var isCustomBaseURL: Bool {
-        UserDefaults.standard.string(forKey: customServerURLKey) != nil
+        guard let custom = UserDefaults.standard.string(forKey: customServerURLKey) else { return false }
+        if let host = URL(string: custom)?.host?.lowercased(), retiredHosts.contains(host) { return false }
+        return true
     }
 
     /// Normalizes and validates a server URL input string.
@@ -131,7 +142,7 @@ enum AppConfig {
             case .emptyURL:
                 return "Địa chỉ máy chủ không được để trống."
             case .invalidURL:
-                return "Địa chỉ máy chủ không hợp lệ. Vui lòng nhập URL dạng http:// hoặc https:// (ví dụ: https://voca.thaonv.online hoặc http://localhost:22052)."
+                return "Địa chỉ máy chủ không hợp lệ. Vui lòng nhập URL dạng http:// hoặc https:// (ví dụ: https://voca.thaonv.art hoặc http://localhost:22052)."
             }
         }
     }

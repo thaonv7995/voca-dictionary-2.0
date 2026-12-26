@@ -38,10 +38,24 @@ public class CardController {
     public record LevelRequest(String level) {
     }
 
+    /**
+     * The whole list, or — when {@code ifChangedSince} still names the current version — just
+     * {@code {version, changed:false}}. The apps poll this every few seconds, so the unchanged
+     * answer must not cost a full list read and download.
+     */
     @GetMapping
-    public Map<String, Object> list(@AuthenticationPrincipal UserPrincipal principal) {
+    public Map<String, Object> list(@RequestParam(name = "ifChangedSince", required = false) String ifChangedSince,
+                                    @AuthenticationPrincipal UserPrincipal principal) {
+        String version = cardService.manifestVersion(principal.id());
         Map<String, Object> res = new LinkedHashMap<>();
-        res.put("version", cardService.manifestVersion(principal.id()));
+        res.put("version", version);
+        if (ifChangedSince != null) {
+            boolean changed = !ifChangedSince.equals(version);
+            res.put("changed", changed);
+            if (!changed) {
+                return res;
+            }
+        }
         res.put("cards", cardService.listAll(principal.id()));
         return res;
     }

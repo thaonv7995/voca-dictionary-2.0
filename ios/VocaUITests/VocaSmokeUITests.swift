@@ -5,7 +5,7 @@ import XCTest
 /// falling back to the dev defaults.
 final class VocaSmokeUITests: XCTestCase {
 
-    private var baseURL: String { env("VOCA_BASE_URL", "https://voca.thaonv.online") }
+    private var baseURL: String { env("VOCA_BASE_URL", "https://voca.thaonv.art") }
     private var email: String { env("VOCA_TEST_EMAIL", "iostest-1787480229@voca.local") }
     private var password: String { env("VOCA_TEST_PASSWORD", "Test1234!") }
 

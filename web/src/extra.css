@@ -468,3 +468,28 @@ button.primary:active:not(:disabled) {
   box-shadow: 0 0 0 1px color-mix(in srgb, #ea580c 30%, transparent);
 }
 
+
+/* A card whose AI content is still being generated, or whose generation failed. */
+.row-generation-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-style: normal;
+  opacity: 1;
+  color: var(--muted);
+}
+.row-generation-failed { color: var(--danger-ink); }
+.row-generation-retry {
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.row-generation-retry:disabled { opacity: 0.5; cursor: default; }

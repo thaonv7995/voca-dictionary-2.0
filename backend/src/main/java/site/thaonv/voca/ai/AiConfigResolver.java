@@ -16,6 +16,7 @@ public class AiConfigResolver {
     private final String llmBaseEnv;
     private final String llmKeyEnv;
     private final String llmModelEnv;
+    private final String llmCardModelEnv;
     private final String ttsBaseEnv;
     private final String ttsKeyEnv;
     private final String ttsModelEnv;
@@ -24,6 +25,7 @@ public class AiConfigResolver {
                             @Value("${app.llm.base-url:}") String llmBaseEnv,
                             @Value("${app.llm.api-key:}") String llmKeyEnv,
                             @Value("${app.llm.model:gpt-4o-mini}") String llmModelEnv,
+                            @Value("${app.llm.card-model:}") String llmCardModelEnv,
                             @Value("${app.tts.base-url:}") String ttsBaseEnv,
                             @Value("${app.tts.api-key:}") String ttsKeyEnv,
                             @Value("${app.tts.model:edge-tts/en-US-AndrewNeural}") String ttsModelEnv) {
@@ -31,6 +33,7 @@ public class AiConfigResolver {
         this.llmBaseEnv = llmBaseEnv;
         this.llmKeyEnv = llmKeyEnv;
         this.llmModelEnv = llmModelEnv;
+        this.llmCardModelEnv = llmCardModelEnv;
         this.ttsBaseEnv = ttsBaseEnv;
         this.ttsKeyEnv = ttsKeyEnv;
         this.ttsModelEnv = ttsModelEnv;
@@ -49,7 +52,8 @@ public class AiConfigResolver {
         if (userId != null) {
             UserSettings s = settings.getOrCreate(userId);
             if (notBlank(s.getLlmBaseUrl())) base = s.getLlmBaseUrl();
-            if (notBlank(s.getLlmApiKey())) key = s.getLlmApiKey();
+            String userKey = settings.llmApiKey(s);
+            if (notBlank(userKey)) key = userKey;
             if (notBlank(s.getLlmModel())) model = s.getLlmModel();
         }
         if (!notBlank(base) || !notBlank(key)) {
@@ -60,6 +64,45 @@ public class AiConfigResolver {
         return new LlmConfig(stripSlash(base), key, notBlank(model) ? model : "gpt-4o-mini");
     }
 
+    /**
+     * LLM config for generating a vocabulary card. A card is a small structured answer, so a fast
+     * model is enough even when chat/practice use a stronger (slower) one. Order: the user's
+     * {@code featureFlags.cardModel}, then the server's {@code app.llm.card-model} — the latter only
+     * when the user did not choose their own provider or model — then the regular model.
+     */
+    public LlmConfig resolveCardLlm(Long userId) {
+        LlmConfig cfg = resolveLlm(userId);
+        UserSettings s = userId != null ? settings.getOrCreate(userId) : null;
+        Object userCardModel = s != null && s.getFeatureFlags() != null ? s.getFeatureFlags().get("cardModel") : null;
+        if (userCardModel instanceof String m && notBlank(m)) {
+            return new LlmConfig(cfg.baseUrl(), cfg.apiKey(), m.trim());
+        }
+        boolean userChoseProvider = s != null && (notBlank(s.getLlmBaseUrl()) || notBlank(s.getLlmModel()));
+        if (notBlank(llmCardModelEnv) && !userChoseProvider) {
+            return new LlmConfig(cfg.baseUrl(), cfg.apiKey(), llmCardModelEnv.trim());
+        }
+        return cfg;
+    }
+
+    /**
+     * Default voice for a card's language. Chinese words read by an English voice are unusable, so
+     * zh-CN cards use the user's configured Chinese voice, or the stock edge-tts one when the
+     * server speaks edge-tts. Null means "use the configured default voice".
+     */
+    public String voiceForLanguage(Long userId, String language) {
+        if (language == null || !language.toLowerCase().startsWith("zh")) {
+            return null;
+        }
+        if (userId != null) {
+            UserSettings s = settings.getOrCreate(userId);
+            Object chinese = s.getVoices() != null ? s.getVoices().get("chineseModel") : null;
+            if (chinese instanceof String m && notBlank(m)) {
+                return m.trim();
+            }
+        }
+        return resolveTts(userId).model().startsWith("edge-tts/") ? "edge-tts/zh-CN-XiaoxiaoNeural" : null;
+    }
+
     public TtsConfig resolveTts(Long userId) {
         String base = ttsBaseEnv;
         String key = ttsKeyEnv;
@@ -67,7 +110,8 @@ public class AiConfigResolver {
         if (userId != null) {
             UserSettings s = settings.getOrCreate(userId);
             if (notBlank(s.getTtsBaseUrl())) base = s.getTtsBaseUrl();
-            if (notBlank(s.getTtsApiKey())) key = s.getTtsApiKey();
+            String userKey = settings.ttsApiKey(s);
+            if (notBlank(userKey)) key = userKey;
             if (notBlank(s.getTtsModel())) model = s.getTtsModel();
         }
         if (!notBlank(base) || !notBlank(key)) {

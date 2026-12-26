@@ -98,7 +98,7 @@ public class UserApiKeyController {
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@AuthenticationPrincipal UserPrincipal principal, @PathVariable Long id) {
         ApiKey key = requireOwnedKey(principal.id(), id);
-        keyRepo.delete(key);
+        apiKeyService.delete(key);
         return Map.of("id", id, "deleted", true);
     }
 

@@ -2,6 +2,11 @@ package site.thaonv.voca.ai;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -15,51 +20,176 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 
-/** Generates a vocabulary card's content via the LLM (JSON only — no PNG image in v2) and persists it. */
+/**
+ * Generates a vocabulary card's content via the LLM (JSON only — no PNG image in v2) and persists it.
+ *
+ * <p>Two modes. Synchronous (default) holds the request until the LLM answers and returns the
+ * finished card. Background ({@code async}) saves the bare word at once, returns it as
+ * {@code generationStatus=pending} and lets the LLM fill it in afterwards — the caller is not kept
+ * waiting for the slowest step of the whole API.
+ */
 @Service
 public class CardGenerationService {
+
+    private static final Logger log = LoggerFactory.getLogger(CardGenerationService.class);
+
+    /** Cap on concurrent background generations so a bulk import cannot flood the LLM provider. */
+    private static final int MAX_BACKGROUND_GENERATIONS = 4;
 
     private final LlmClient llm;
     private final AiConfigResolver resolver;
     private final PracticePrompts prompts;
     private final CardService cardService;
     private final ObjectMapper mapper;
+    private final Executor background;
+    private final Semaphore backgroundSlots = new Semaphore(MAX_BACKGROUND_GENERATIONS);
 
+    @Autowired
     public CardGenerationService(LlmClient llm,
                                  AiConfigResolver resolver,
                                  PracticePrompts prompts,
                                  CardService cardService,
                                  ObjectMapper mapper) {
+        this(llm, resolver, prompts, cardService, mapper, Executors.newVirtualThreadPerTaskExecutor());
+    }
+
+    CardGenerationService(LlmClient llm,
+                          AiConfigResolver resolver,
+                          PracticePrompts prompts,
+                          CardService cardService,
+                          ObjectMapper mapper,
+                          Executor background) {
         this.llm = llm;
         this.resolver = resolver;
         this.prompts = prompts;
         this.cardService = cardService;
         this.mapper = mapper;
+        this.background = background;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void recoverOrphanedGenerations() {
+        int orphaned = cardService.failOrphanedGenerations();
+        if (orphaned > 0) {
+            log.info("Marked {} interrupted card generation(s) as failed; creating the word again retries them.", orphaned);
+        }
     }
 
     public CardDto createFromWord(Long userId, String word, String requestedLanguage) {
         return createFromWord(userId, word, requestedLanguage, false);
     }
 
+    /** Synchronous creation: returns the finished card (the caller waits for the LLM). */
     public CardDto createFromWord(Long userId, String word, String requestedLanguage, boolean preserveWord) {
+        String w = requireWord(word);
+        String language = CardService.normalizeLanguage(requestedLanguage);
+        Card own = retryableOwnCard(userId, language, w);
+        if (own == null) {
+            CardDto copied = copyExisting(userId, language, w);
+            if (copied != null) {
+                return copied;
+            }
+        }
+
+        Generated generated = generate(resolver.resolveCardLlm(userId), w, language);
+        if (own != null) {
+            // Retrying a failed card: its word/slug already exist, so only the content is replaced.
+            return cardService.applyGenerated(own.getId(), toInput(own.getWord(), w, language, generated.entry()));
+        }
+        String cardWord = !preserveWord && generated.entry().hasNonNull("word") ? generated.entry().get("word").asText() : w;
+        return cardService.create(toInput(cardWord, w, language, generated.entry()), userId);
+    }
+
+    /**
+     * Background creation: the card is saved and returned immediately. A word someone already
+     * generated is copied and comes back {@code ready}; otherwise it comes back {@code pending} and
+     * turns {@code ready} (or {@code failed}) once the LLM has answered — poll the card to find out.
+     */
+    public CardDto createFromWordAsync(Long userId, String word, String requestedLanguage) {
+        String w = requireWord(word);
+        String language = CardService.normalizeLanguage(requestedLanguage);
+        Card own = retryableOwnCard(userId, language, w);
+        if (own == null) {
+            CardDto copied = copyExisting(userId, language, w);
+            if (copied != null) {
+                return copied;
+            }
+        }
+
+        // Resolve the provider now: a missing/invalid LLM config must fail this request, not
+        // silently leave a card stuck behind a background error.
+        LlmConfig cfg = resolver.resolveCardLlm(userId);
+        CardDto pending = own != null
+                ? cardService.setGenerationStatus(own.getId(), CardService.STATUS_PENDING)
+                : cardService.createPending(w, language, userId);
+        Long cardId = pending.id();
+        String cardWord = pending.word();
+        background.execute(() -> fill(cardId, cfg, cardWord, w, language));
+        return pending;
+    }
+
+    private void fill(Long cardId, LlmConfig cfg, String cardWord, String requestedWord, String language) {
+        boolean acquired = false;
+        try {
+            backgroundSlots.acquire();
+            acquired = true;
+            Generated generated = generate(cfg, requestedWord, language);
+            cardService.applyGenerated(cardId, toInput(cardWord, requestedWord, language, generated.entry()));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            markFailed(cardId);
+        } catch (RuntimeException ex) {
+            // The word itself may be private; the card id is enough to find it.
+            log.warn("Background card generation failed cardId={} error={}", cardId, ex.getClass().getSimpleName());
+            markFailed(cardId);
+        } finally {
+            if (acquired) {
+                backgroundSlots.release();
+            }
+        }
+    }
+
+    private void markFailed(Long cardId) {
+        try {
+            cardService.setGenerationStatus(cardId, CardService.STATUS_FAILED);
+        } catch (RuntimeException ex) {
+            log.warn("Could not mark card {} as failed: {}", cardId, ex.getClass().getSimpleName());
+        }
+    }
+
+    private static String requireWord(String word) {
         if (word == null || word.isBlank()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "MISSING_WORD", "word is required.");
         }
-        String w = word.trim();
-        String language = CardService.normalizeLanguage(requestedLanguage);
+        return word.trim();
+    }
 
-        // Already in this user's list.
-        if (cardService.userHasWord(userId, language, w)) {
+    /** The caller's own card when it may be regenerated (a failed generation); null when there is none. */
+    private Card retryableOwnCard(Long userId, String language, String w) {
+        Card own = cardService.findOwn(userId, language, w);
+        if (own == null) {
+            return null;
+        }
+        if (!CardService.STATUS_FAILED.equals(own.getGenerationStatus())) {
             throw new ApiException(HttpStatus.CONFLICT, "CARD_EXISTS", "Từ '" + w + "' đã có trong danh sách của bạn.");
         }
-        // Someone already generated this word — reuse its content instead of spending LLM tokens again.
-        Card existing = cardService.findAnyByWord(language, w);
-        if (existing != null) {
-            return cardService.copyToUser(existing, userId);
-        }
+        return own;
+    }
 
-        LlmConfig cfg = resolver.resolveLlm(userId);
+    /** Someone already generated this word — reuse its content instead of spending LLM tokens again. */
+    private CardDto copyExisting(Long userId, String language, String w) {
+        Card existing = cardService.findReusable(language, w);
+        return existing != null ? cardService.copyToUser(existing, userId) : null;
+    }
+
+    private record Generated(JsonNode entry) {
+    }
+
+    private Generated generate(LlmConfig cfg, String w, String language) {
         String prompt = prompts.cardCreationPrompt(List.of(w), language);
 
         List<Map<String, Object>> messages = new ArrayList<>();
@@ -67,9 +197,7 @@ public class CardGenerationService {
         messages.add(message("user", prompt));
 
         String text = llm.complete(cfg, messages);
-        JsonNode entry = firstEntry(extractJson(text));
-        String cardWord = !preserveWord && entry.hasNonNull("word") ? entry.get("word").asText() : w;
-        return cardService.create(toInput(cardWord, w, language, entry), userId);
+        return new Generated(firstEntry(extractJson(text)));
     }
 
     private CardService.CardInput toInput(String cardWord, String requestedWord, String language, JsonNode e) {

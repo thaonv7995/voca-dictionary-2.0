@@ -27,5 +27,7 @@ public record CardDto(
         String audioUrl,
         boolean hasHtml,
         String htmlUrl,
-        Instant createdAt) {
+        Instant createdAt,
+        /** ready | pending | failed — see Card#generationStatus. */
+        String generationStatus) {
 }

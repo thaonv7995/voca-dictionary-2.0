@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 import site.thaonv.voca.apikey.ApiClient;
 import site.thaonv.voca.apikey.ApiClientRepository;
 import site.thaonv.voca.apikey.ApiKeyRepository;
+import site.thaonv.voca.apikey.ApiKeyService;
 import site.thaonv.voca.common.ApiException;
 import site.thaonv.voca.settings.UserSettingsRepository;
 
@@ -26,6 +27,7 @@ public class AdminUserService {
     private final UserSettingsRepository settings;
     private final ApiClientRepository clients;
     private final ApiKeyRepository keys;
+    private final ApiKeyService apiKeyService;
     private final PasswordEncoder encoder;
 
     public AdminUserService(UserRepository users,
@@ -33,12 +35,14 @@ public class AdminUserService {
                             UserSettingsRepository settings,
                             ApiClientRepository clients,
                             ApiKeyRepository keys,
+                            ApiKeyService apiKeyService,
                             PasswordEncoder encoder) {
         this.users = users;
         this.refreshTokens = refreshTokens;
         this.settings = settings;
         this.clients = clients;
         this.keys = keys;
+        this.apiKeyService = apiKeyService;
         this.encoder = encoder;
     }
 
@@ -114,6 +118,7 @@ public class AdminUserService {
             clients.delete(client);
         }
         users.delete(user);
+        apiKeyService.evictAll(); // the deleted user's API keys must stop working now, not in a minute
     }
 
     private User require(Long id) {

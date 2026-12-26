@@ -4013,7 +4013,25 @@ function CardList({
                       </span>
                     </div>
 
-                    {card.meaningVi ? (
+                    {card.generationStatus === "pending" ? (
+                      <div className="row-meaning-container row-generation-note">Đang tạo nội dung…</div>
+                    ) : card.generationStatus === "failed" ? (
+                      <div className="row-meaning-container row-generation-note row-generation-failed">
+                        <span>Chưa tạo được nội dung.</span>
+                        <button
+                          className="row-generation-retry"
+                          type="button"
+                          disabled={createCardState.status === "creating"}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onCreateMissing(card.word);
+                          }}
+                        >
+                          Thử lại
+                        </button>
+                      </div>
+                    ) : card.meaningVi ? (
                       <div className="row-meaning-container" title={card.meaningVi}>
                         {card.meaningVi}
                       </div>
@@ -4264,6 +4282,8 @@ function QuickCardPreview({ card, settings, onClose }: { card: Card; settings: A
         </div>
         <div className="quick-preview-image">
           <div className="card-face-mini">
+            {card.generationStatus === "pending" ? <p>Đang tạo nội dung…</p> : null}
+            {card.generationStatus === "failed" ? <p>Chưa tạo được nội dung. Bấm “Thử lại” ở danh sách để tạo lại.</p> : null}
             {card.meaningVi ? <p><strong>Nghĩa:</strong> {card.meaningVi}</p> : null}
             {card.examples?.[0] ? <p style={{ marginTop: 8 }}><strong>Example:</strong> {card.examples[0]}</p> : null}
           </div>

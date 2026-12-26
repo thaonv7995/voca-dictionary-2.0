@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchManifest } from "../data/manifest";
+import { fetchManifest, fetchManifestIfChanged } from "../data/manifest";
 import type { Manifest } from "@voca/core/data/schema";
 
 export type ManifestState = {
@@ -51,8 +51,10 @@ export function useManifest() {
   }, []);
 
   const refreshIfChanged = useCallback(async () => {
-    const next = await fetchManifest();
-    if (next.signature !== lastSignature.current) {
+    // The signature of a server manifest is its version, so the server can answer "unchanged"
+    // without sending the list again.
+    const next = await fetchManifestIfChanged(lastSignature.current);
+    if (next && next.signature !== lastSignature.current) {
       lastSignature.current = next.signature;
       setState({
         manifest: next,
@@ -81,14 +83,18 @@ export function useManifest() {
     return () => window.removeEventListener("focus", onFocus);
   }, [refreshIfChanged]);
 
+  // A card whose content is still being generated turns "ready" within seconds — check sooner.
+  const hasPendingCards = state.manifest?.cards.some((card) => card.generationStatus === "pending") ?? false;
+  const pollMs = hasPendingCards ? 3000 : 15000;
+
   useEffect(() => {
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         refreshIfChanged().catch(() => undefined);
       }
-    }, 15000);
+    }, pollMs);
     return () => window.clearInterval(id);
-  }, [refreshIfChanged]);
+  }, [refreshIfChanged, pollMs]);
 
   return {
     ...state,

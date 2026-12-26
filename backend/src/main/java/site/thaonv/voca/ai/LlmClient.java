@@ -34,9 +34,7 @@ public class LlmClient {
 
     public LlmClient(ObjectMapper mapper) {
         this.mapper = mapper;
-        this.webClient = WebClient.builder()
-                .codecs(c -> c.defaultCodecs().maxInMemorySize(16 * 1024 * 1024))
-                .build();
+        this.webClient = AiHttp.client(16 * 1024 * 1024);
     }
 
     /** Streams delta text pieces from the provider (SSE). */
@@ -78,6 +76,7 @@ public class LlmClient {
                     .retrieve()
                     .bodyToMono(JsonNode.class)
                     .block(timeout);
+            log.info("LLM completion ok elapsedMs={}", Duration.ofNanos(System.nanoTime() - started).toMillis());
             return extractResponseText(response);
         } catch (RuntimeException ex) {
             if (Thread.currentThread().isInterrupted()) throw ex;

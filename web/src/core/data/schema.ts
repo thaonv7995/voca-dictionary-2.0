@@ -27,6 +27,8 @@ export const cardSchema = z.object({
   keyword: z.string().optional(),
   id: z.number().optional(),
   hasHtml: z.boolean().optional().catch(false),
+  // "pending": saved, content still being generated; "failed": generation failed, create again to retry.
+  generationStatus: z.enum(["ready", "pending", "failed"]).catch("ready"),
   htmlUrl: z.string().optional(),
 });
 

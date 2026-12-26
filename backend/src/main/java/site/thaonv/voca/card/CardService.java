@@ -10,14 +10,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import site.thaonv.voca.ai.HtmlSheetService;
 import site.thaonv.voca.common.ApiException;
 
-import java.time.Instant;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -26,6 +24,10 @@ import java.util.Set;
 public class CardService {
 
     private static final Set<String> LEVELS = Set.of("new", "learning", "known", "mastered");
+
+    public static final String STATUS_READY = "ready";
+    public static final String STATUS_PENDING = "pending";
+    public static final String STATUS_FAILED = "failed";
 
     private final CardRepository cards;
     private final HtmlSheetService htmlSheetService;
@@ -54,20 +56,18 @@ public class CardService {
         return "zh-CN".equals(normalizedLanguage) ? "zh-" + slug : slug;
     }
 
-    /** Signature the clients poll with ifChangedSince to avoid re-downloading unchanged data. */
+    /**
+     * Signature the clients poll with ifChangedSince to avoid re-downloading unchanged data.
+     * One aggregate query (count, max id, sum of trigger-maintained revisions) — no cards are loaded.
+     */
     public String manifestVersion(Long ownerId) {
-        List<Card> list = cards.findByOwnerIdOrderByCreatedAtDesc(ownerId);
-        long count = list.size();
-        long maxCreated = 0L;
-        int stateHash = 1;
-        for (Card c : list) {
-            if (c.getCreatedAt() != null) {
-                maxCreated = Math.max(maxCreated, c.getCreatedAt().toEpochMilli());
-            }
-            stateHash = 31 * stateHash + Objects.hash(
-                    c.getId(), c.getLevel(), c.isHasHtml(), c.getMeaningVi(), c.getMeaningEn());
-        }
-        return "cards:" + ownerId + ":" + count + ":" + maxCreated + ":" + Integer.toUnsignedString(stateHash, 16);
+        List<Object[]> rows = cards.changeStamp(ownerId);
+        Object[] row = rows.isEmpty() ? new Object[]{0, 0, 0} : rows.get(0);
+        return "cards:" + ownerId + ":" + number(row[0]) + ":" + number(row[1]) + ":" + number(row[2]);
+    }
+
+    private static String number(Object value) {
+        return value == null ? "0" : new java.math.BigDecimal(value.toString()).toBigInteger().toString();
     }
 
     public List<CardDto> listAll(Long ownerId) {
@@ -127,9 +127,24 @@ public class CardService {
         return cards.existsByOwnerIdAndLanguageAndWordIgnoreCase(ownerId, normalizeLanguage(language), word.trim());
     }
 
-    /** Any user's matching card (for copy-on-add de-dup), or null. */
-    public Card findAnyByWord(String language, String word) {
-        return cards.findFirstByLanguageAndWordIgnoreCase(normalizeLanguage(language), word.trim()).orElse(null);
+    /** The owner's own card for this word (any generation status), or null. */
+    public Card findOwn(Long ownerId, String language, String word) {
+        return cards.findFirstByOwnerIdAndLanguageAndWordIgnoreCase(ownerId, normalizeLanguage(language), word.trim())
+                .orElse(null);
+    }
+
+    /**
+     * Any user's finished card for this word that actually has content (for copy-on-add de-dup), or
+     * null. Pending/failed cards and bare imports are skipped — copying those would hand the new
+     * owner an empty card and block the LLM from ever filling it.
+     */
+    public Card findReusable(String language, String word) {
+        return cards.findTop5ByLanguageAndGenerationStatusAndWordIgnoreCaseOrderByIdAsc(
+                        normalizeLanguage(language), STATUS_READY, word.trim())
+                .stream()
+                .filter(c -> notBlank(c.getMeaningVi()) || notBlank(c.getMeaningEn()))
+                .findFirst()
+                .orElse(null);
     }
 
     /** Copies an existing card's content into a fresh card owned by ownerId (no LLM cost). Level starts at "new". */
@@ -145,6 +160,63 @@ public class CardService {
 
     @Transactional
     public CardDto create(CardInput input, Long ownerId) {
+        return persist(input, ownerId, STATUS_READY);
+    }
+
+    /**
+     * Saves a bare card (word only) right away so the caller is not held for the LLM round trip;
+     * {@link #applyGenerated} fills in the content when it arrives.
+     */
+    @Transactional
+    public CardDto createPending(String word, String language, Long ownerId) {
+        CardInput bare = new CardInput(word, null, language, null, null, null, null, null, null, null,
+                null, null, null, null, List.of("custom"), word, null, null, "new", null);
+        return persist(bare, ownerId, STATUS_PENDING);
+    }
+
+    /** Writes LLM-generated content onto an existing card and marks it ready. Word/slug/level are kept. */
+    @Transactional
+    public CardDto applyGenerated(Long cardId, CardInput input) {
+        Card card = cards.findById(cardId).orElse(null);
+        if (card == null) {
+            return null; // deleted while the LLM was working
+        }
+        card.setIpa(input.ipa());
+        card.setPronunciation(input.pronunciation() != null ? input.pronunciation() : input.ipa());
+        card.setFrequency(input.frequency());
+        card.setMeaningEn(input.meaningEn());
+        card.setMeaningVi(input.meaningVi());
+        card.setUseCases(nullSafe(input.useCases()));
+        card.setExamples(nullSafe(input.examples()));
+        card.setMemoryTip(input.memoryTip());
+        card.setToeicTrap(input.toeicTrap());
+        if (input.partOfSpeech() != null) card.setPartOfSpeech(input.partOfSpeech());
+        if (input.topic() != null) card.setTopic(input.topic());
+        card.setTags(nullSafe(input.tags()));
+        card.setPracticePrompt(input.practicePrompt());
+        card.setAnswer(input.answer());
+        card.setGenerationStatus(STATUS_READY);
+        cards.save(card);
+        scheduleSheet(card);
+        return toDto(card);
+    }
+
+    @Transactional
+    public CardDto setGenerationStatus(Long cardId, String status) {
+        Card card = cards.findById(cardId).orElse(null);
+        if (card == null) {
+            return null;
+        }
+        card.setGenerationStatus(status);
+        return toDto(card);
+    }
+
+    /** Generations still pending at boot died with the previous process; flag them so they can be retried. */
+    public int failOrphanedGenerations() {
+        return cards.failOrphanedGenerations();
+    }
+
+    private CardDto persist(CardInput input, Long ownerId, String generationStatus) {
         if (ownerId == null) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "No owner for card.");
         }
@@ -181,21 +253,30 @@ public class CardService {
         card.setAnswer(input.answer());
         if (input.level() != null && LEVELS.contains(input.level())) card.setLevel(input.level());
         card.setDeckId(input.deckId());
+        card.setGenerationStatus(generationStatus);
         cards.save(card);
-        if ("zh-CN".equalsIgnoreCase(language)) {
-            Long savedCardId = card.getId();
-            if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override
-                    public void afterCommit() {
-                        htmlSheetService.generateSheetAsync(savedCardId);
-                    }
-                });
-            } else {
-                htmlSheetService.generateSheetAsync(savedCardId);
-            }
+        if (STATUS_READY.equals(generationStatus)) {
+            scheduleSheet(card); // a pending card has nothing to print yet
         }
         return toDto(card);
+    }
+
+    /** Chinese cards get an A4 study sheet, rendered after the surrounding transaction commits. */
+    private void scheduleSheet(Card card) {
+        if (!"zh-CN".equalsIgnoreCase(card.getLanguage())) {
+            return;
+        }
+        Long savedCardId = card.getId();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    htmlSheetService.generateSheetAsync(savedCardId);
+                }
+            });
+        } else {
+            htmlSheetService.generateSheetAsync(savedCardId);
+        }
     }
 
     /** Word lookup within the owner's cards (exact then partial). Used by the /v1 API (owner = key holder). */
@@ -246,7 +327,8 @@ public class CardService {
                 "/api/audio/" + c.getSlug(),
                 hasHtml,
                 htmlUrl,
-                c.getCreatedAt());
+                c.getCreatedAt(),
+                c.getGenerationStatus());
     }
 
     public Card requireCard(String idOrSlug, Long ownerId) {
@@ -266,6 +348,10 @@ public class CardService {
     private Card requireBySlug(String slug, Long ownerId) {
         return cards.findFirstByOwnerIdAndSlugIgnoreCase(ownerId, slug)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Card not found: " + slug));
+    }
+
+    private static boolean notBlank(String v) {
+        return v != null && !v.isBlank();
     }
 
     private static List<String> nullSafe(List<String> in) {

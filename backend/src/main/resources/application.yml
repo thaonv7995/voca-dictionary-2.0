@@ -20,6 +20,10 @@ spring:
 
 server:
   port: ${PORT:22052}
+  compression:
+    enabled: true              # card lists are large JSON; SSE (text/event-stream) is deliberately not listed
+    mime-types: application/json,text/plain,text/markdown,text/html,text/css,application/javascript,text/javascript,image/svg+xml
+    min-response-size: 1024
 
 app:
   admin:
@@ -28,6 +32,10 @@ app:
   jwt:
     secret: ${VOCA_JWT_SECRET:dev-only-change-me-please-32bytes-minimum-secret-key-0001}
     access-ttl-seconds: ${VOCA_JWT_ACCESS_TTL:1800}    # 30m — the web client refreshes on 401, so a short-lived access token is safe
+  secrets:
+    # Encrypts the LLM/TTS API keys users store on the server. Empty = derive from the JWT secret.
+    key: ${VOCA_SECRETS_KEY:}
+  slow-request-ms: ${VOCA_SLOW_REQUEST_MS:1000}       # log /api and /v1 requests slower than this (0 = off)
   auth:
     refresh-ttl-days: ${VOCA_REFRESH_TTL_DAYS:30}
   apikey:
@@ -37,6 +45,7 @@ app:
     base-url: ${VOCA_LLM_BASE_URL:}
     api-key: ${VOCA_LLM_API_KEY:}
     model: ${VOCA_LLM_MODEL:gpt-4o-mini}
+    card-model: ${VOCA_LLM_CARD_MODEL:}                # optional faster model used only to generate cards
     page-batch-timeout: ${VOCA_LLM_PAGE_BATCH_TIMEOUT:120s}
     page-concurrency: ${VOCA_LLM_PAGE_CONCURRENCY:2}
   tts:
@@ -45,6 +54,7 @@ app:
     model: ${VOCA_TTS_MODEL:edge-tts/en-US-AndrewNeural}
   audio:
     dir: ${VOCA_AUDIO_DIR:./data/audio}
+    max-cache-mb: ${VOCA_AUDIO_MAX_CACHE_MB:2048}      # least recently used audio is deleted above this (0 = unlimited)
   import:
     cards-file: ${VOCA_IMPORT_CARDS_FILE:../cards.json}
 

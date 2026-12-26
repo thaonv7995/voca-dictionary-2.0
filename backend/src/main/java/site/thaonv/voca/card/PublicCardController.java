@@ -31,7 +31,10 @@ public class PublicCardController {
 
     @GetMapping("/health")
     public Map<String, Object> health() {
-        return Map.of("status", "ok", "service", "voca-api", "storage", "postgres", "version", "2.0");
+        // "version" is the API generation clients were built against; "appVersion" is the release.
+        String appVersion = PublicCardController.class.getPackage().getImplementationVersion();
+        return Map.of("status", "ok", "service", "voca-api", "storage", "postgres", "version", "2.0",
+                "appVersion", appVersion != null ? appVersion : "dev");
     }
 
     @GetMapping("/cards")

@@ -43,27 +43,26 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        Optional<ApiKey> keyOpt = apiKeyService.verify(token);
+        Optional<ApiKeyService.VerifiedKey> keyOpt = apiKeyService.verify(token);
         if (keyOpt.isEmpty()) {
             writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "UNAUTHORIZED", "Invalid or inactive API key.");
             return;
         }
 
-        ApiKey key = keyOpt.get();
-        if (!rateLimiter.allow(key.getId())) {
+        ApiKeyService.VerifiedKey key = keyOpt.get();
+        if (!rateLimiter.allow(key.keyId())) {
             writeError(response, 429, "RATE_LIMITED", "Rate limit exceeded for this API key.");
             return;
         }
 
         List<SimpleGrantedAuthority> authorities = new ArrayList<>();
         authorities.add(new SimpleGrantedAuthority("ROLE_API_CLIENT"));
-        for (String scope : key.scopeSet()) {
+        for (String scope : key.scopes()) {
             authorities.add(new SimpleGrantedAuthority("SCOPE_" + scope));
         }
 
         ApiKeyPrincipal principal = new ApiKeyPrincipal(
-                key.getId(), key.getClient().getId(), key.getClient().getName(),
-                key.getClient().getOwnerUserId(), key.scopeSet());
+                key.keyId(), key.clientId(), key.clientName(), key.ownerUserId(), key.scopes());
         UsernamePasswordAuthenticationToken authentication =
                 new UsernamePasswordAuthenticationToken(principal, null, authorities);
         SecurityContextHolder.getContext().setAuthentication(authentication);

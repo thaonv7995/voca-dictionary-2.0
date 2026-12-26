@@ -11,6 +11,8 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Issues, verifies and revokes third-party API keys. Stores only the SHA-256 hash of each key. */
 @Service
@@ -18,8 +20,22 @@ public class ApiKeyService {
 
     private static final String PREFIX = "voca_";
 
+    private static final long CACHE_TTL_MS = 60_000;
+    private static final long TOUCH_INTERVAL_MS = 5 * 60_000;
+    private static final int MAX_CACHED_KEYS = 10_000;
+
+    /** What a request needs to know about a verified key — a snapshot, detached from the database. */
+    public record VerifiedKey(Long keyId, Long clientId, String clientName, Long ownerUserId,
+                              Set<String> scopes, Instant expiresAt) {
+    }
+
+    private record CachedKey(VerifiedKey key, long loadedAtMs) {
+    }
+
     private final ApiKeyRepository keyRepo;
     private final SecureRandom random = new SecureRandom();
+    private final ConcurrentHashMap<String, CachedKey> cache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Long> lastTouched = new ConcurrentHashMap<>();
 
     public ApiKeyService(ApiKeyRepository keyRepo) {
         this.keyRepo = keyRepo;
@@ -46,22 +62,78 @@ public class ApiKeyService {
         return new IssuedKey(key, plaintext);
     }
 
-    /** Verifies a presented key; on success touches last_used_at. Returns empty if unknown/inactive. */
-    @Transactional
-    public Optional<ApiKey> verify(String plaintext) {
+    /**
+     * Verifies a presented key. Returns empty if unknown/inactive/expired.
+     *
+     * <p>Every /v1 request used to cost a SELECT plus an UPDATE of last_used_at before any real work
+     * started. A verified key is now remembered for a minute, and last_used_at is written at most
+     * every few minutes — it is a "recently used" hint, not an audit trail. Revoking or deleting a
+     * key clears the cache, so it stops working at once.
+     */
+    public Optional<VerifiedKey> verify(String plaintext) {
         if (plaintext == null || !plaintext.startsWith(PREFIX)) {
             return Optional.empty();
         }
-        Optional<ApiKey> found = keyRepo.findByKeyHash(sha256(plaintext));
-        if (found.isEmpty()) {
+        String hash = sha256(plaintext);
+        long now = System.currentTimeMillis();
+        CachedKey cached = cache.get(hash);
+        VerifiedKey verified;
+        if (cached != null && now - cached.loadedAtMs() < CACHE_TTL_MS) {
+            verified = cached.key();
+        } else {
+            verified = load(hash);
+            if (verified == null) {
+                cache.remove(hash);
+                return Optional.empty();
+            }
+            if (cache.size() >= MAX_CACHED_KEYS) {
+                cache.clear();
+            }
+            cache.put(hash, new CachedKey(verified, now));
+        }
+        if (verified.expiresAt() != null && !verified.expiresAt().isAfter(Instant.now())) {
+            cache.remove(hash);
             return Optional.empty();
         }
-        ApiKey key = found.get();
-        if (!key.isActive() || key.getClient() == null || !"active".equalsIgnoreCase(key.getClient().getStatus())) {
-            return Optional.empty();
+        touchLastUsed(verified.keyId(), now);
+        return Optional.of(verified);
+    }
+
+    private VerifiedKey load(String hash) {
+        ApiKey key = keyRepo.findByKeyHash(hash).orElse(null);
+        if (key == null || !key.isActive() || key.getClient() == null
+                || !"active".equalsIgnoreCase(key.getClient().getStatus())) {
+            return null;
         }
-        key.setLastUsedAt(Instant.now()); // flushed by dirty checking on tx commit
-        return Optional.of(key);
+        ApiClient client = key.getClient();
+        return new VerifiedKey(key.getId(), client.getId(), client.getName(), client.getOwnerUserId(),
+                Set.copyOf(key.scopeSet()), key.getExpiresAt());
+    }
+
+    private void touchLastUsed(Long keyId, long now) {
+        Long previous = lastTouched.get(keyId);
+        if (previous != null && now - previous < TOUCH_INTERVAL_MS) {
+            return;
+        }
+        // Claim the slot first so concurrent requests do not all write.
+        boolean claimed = previous == null
+                ? lastTouched.putIfAbsent(keyId, now) == null
+                : lastTouched.replace(keyId, previous, now);
+        if (!claimed) {
+            return;
+        }
+        try {
+            keyRepo.touchLastUsed(keyId, Instant.ofEpochMilli(now));
+        } catch (RuntimeException ex) {
+            // A missed "last used" stamp must never fail the API call it belongs to.
+            lastTouched.remove(keyId, now);
+        }
+    }
+
+    /** Forget every cached key — call after anything that revokes or deletes keys or their clients. */
+    public void evictAll() {
+        cache.clear();
+        lastTouched.clear();
     }
 
     @Transactional
@@ -69,6 +141,13 @@ public class ApiKeyService {
         key.setStatus("revoked");
         key.setRevokedAt(Instant.now());
         keyRepo.save(key);
+        evictAll();
+    }
+
+    @Transactional
+    public void delete(ApiKey key) {
+        keyRepo.delete(key);
+        evictAll();
     }
 
     private static String sha256(String value) {

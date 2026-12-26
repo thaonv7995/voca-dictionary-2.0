@@ -28,7 +28,7 @@ cd ../backend && docker compose up -d && ./gradlew bootRun   # http://localhost:
 ```
 
 **Base URL mặc định:** Simulator → `http://localhost:22052` (dev với backend local); máy thật →
-`https://voca.thaonv.online` (server production). Ghi đè bằng biến môi trường `VOCA_BASE_URL`
+`https://voca.thaonv.art` (server production). Ghi đè bằng biến môi trường `VOCA_BASE_URL`
 (Scheme → Run → Arguments → Environment Variables).
 
 ## Build lên máy thật (device) để test
@@ -41,7 +41,7 @@ Trong Xcode:
    chọn **Team** (Apple ID cá nhân là đủ để chạy thử trên máy mình). Nếu `site.thaonv.voca` bị trùng,
    đổi **Bundle Identifier** cho duy nhất.
 2. Cắm iPhone (bật Developer Mode trong Settings → Privacy & Security), chọn nó làm run destination.
-3. **⌘R**. Máy thật sẽ tự trỏ vào `https://voca.thaonv.online` — đăng nhập bằng tài khoản của bạn.
+3. **⌘R**. Máy thật sẽ tự trỏ vào `https://voca.thaonv.art` — đăng nhập bằng tài khoản của bạn.
 
 Lần đầu chạy trên máy: vào iPhone **Settings → General → VPN & Device Management** → tin cậy
 (trust) developer certificate.
@@ -68,7 +68,7 @@ Target `VocaWidgetExtension` + App Group `group.site.thaonv.voca`. Để chạy 
 chọn **Team cho CẢ HAI** target (Voca + VocaWidgetExtension) ở Signing & Capabilities (App Group tự cấp) →
 mở app một lần (vào tab Kho từ để đồng bộ thẻ) → giữ màn hình chính → thêm widget **"Từ vựng Voca"**.
 
-Đã verify end-to-end bằng XCUITest (`VocaUITests`) đăng nhập vào server thật `voca.thaonv.online`
+Đã verify end-to-end bằng XCUITest (`VocaUITests`) đăng nhập vào server thật `voca.thaonv.art`
 và đi qua cả 5 tab. Chạy lại:
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer

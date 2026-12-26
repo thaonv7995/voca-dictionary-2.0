@@ -12,6 +12,10 @@ import org.springframework.web.bind.annotation.RestController;
 import site.thaonv.voca.common.ApiException;
 import site.thaonv.voca.user.UserPrincipal;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+
 /**
  * Server-side TTS for arbitrary text (words, sentences, dialogue lines). Uses the user's
  * server-held TTS key — the browser never sees the secret.
@@ -34,7 +38,17 @@ public class TtsController {
         if (req.text() == null || req.text().isBlank()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "MISSING_TEXT", "text is required.");
         }
-        byte[] audio = tts.synthesize(principal.id(), req.text().trim(), req.voiceModel());
-        return ResponseEntity.ok().contentType(MediaType.parseMediaType("audio/mpeg")).body(audio);
+        // Same text + voice is synthesized once and then served from the cache (replays, every user).
+        TtsService.Audio audio = tts.resolve(principal.id(), req.text().trim(), req.voiceModel());
+        byte[] bytes;
+        try {
+            bytes = Files.readAllBytes(audio.file());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("audio/mpeg"))
+                .header("X-Audio-Cache", audio.generated() ? "MISS" : "HIT")
+                .body(bytes);
     }
 }
