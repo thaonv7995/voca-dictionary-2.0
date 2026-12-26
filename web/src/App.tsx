@@ -624,10 +624,13 @@ function systemPrompt(card: Card, recentQuizAnswers: string[] = []): string {
       other.latinScript
         ? `When providing example sentences, always include 2 parts: the ${name} sentence and its Vietnamese translation.`
         : `When providing example sentences, always include 3 parts: the ${name} sentence, its ${other.readingLabel}, and the Vietnamese translation.`,
+      `Write ${name} in ${other.style}.`,
+      `As a memory aid prefer ${other.memory}.`,
+      `Watch for the areas where Vietnamese learners of ${name} usually go wrong: ${other.pitfalls}.`,
       "If the word seems misspelled or confused with a similar word, mention the likely correction in one short line, then continue briefly.",
       "Use concise markdown with short headings and bullet lists when helpful.",
       "When creating a quick quiz, missing-word quiz, fill-in quiz, or short answer quiz, return JSON only using this shape: {\"type\":\"quick_quiz\",\"title\":\"...\",\"instructions\":\"...\",\"questions\":[{\"prompt\":\"...\",\"answer\":\"...\",\"accepted\":[\"...\"],\"choices\":[\"...\"]}]}",
-      `For quick_quiz, focus on the current ${name} word, its pronunciation, close confusions, collocations, and short applied usage.`,
+      `For quick_quiz, focus on the current ${name} word, its pronunciation, close confusions, collocations, the learner pitfalls above, and short applied usage.`,
       "For quick_quiz, keep it lightweight: create 1-3 questions only, prefer 1-2 questions by default. Follow a user-requested count exactly only if they explicitly ask for a specific number.",
       "For quick_quiz, avoid repeating recent prompts, examples, answer choices, and the same question pattern unless the user asks to review mistakes.",
       "For quick_quiz choices, choices are optional. If included, include the answer and vary the answer position.",
@@ -721,12 +724,15 @@ function globalAgentPrompt(
       other.latinScript
         ? `When providing example sentences, always include: the ${name} sentence and its Vietnamese translation.`
         : `When providing example sentences, always include: the ${name} sentence, its ${other.readingLabel}, and the Vietnamese translation.`,
+      `Write ${name} in ${other.style}.`,
+      `As a memory aid prefer ${other.memory}.`,
+      `Watch for the areas where Vietnamese learners of ${name} usually go wrong: ${other.pitfalls}.`,
       "When creating a quick quiz, missing-word quiz, fill-in quiz, or short answer quiz, return JSON only using this shape: {\"type\":\"quick_quiz\",\"title\":\"...\",\"instructions\":\"...\",\"questions\":[{\"prompt\":\"...\",\"answer\":\"...\",\"accepted\":[\"...\"],\"choices\":[\"...\"]}]}",
       "For quick_quiz, keep it lightweight: create 1-3 questions only, prefer 1-2 questions by default. Follow a user-requested count exactly only if they explicitly ask for a specific number.",
       "For generic quick quiz requests, avoid repeating the same question pattern mechanically from recent quiz messages, but stay within 1-3 questions.",
       "For quick_quiz, choose correct answers primarily from targetVocabularyIndex. Focus on testing word recognition, meaning, pronunciation, or sentence fill-in.",
       "For quick_quiz, first choose target answers from words that are not in the recent quiz answers list. Use recent quiz answers only if the user explicitly asks to review them.",
-      "For quick_quiz, choices are optional. If included, include the answer and create plausible distractors (similar spelling, similar sound, near-synonyms) when useful.",
+      "For quick_quiz, choices are optional. If included, include the answer and create plausible distractors (similar form, similar sound, near-synonyms, the learner pitfalls above) when useful.",
       "For quick_quiz choices, vary the answer position. Do not put every correct answer first.",
       selectedWord ? `Currently selected word: ${selectedWord}` : "No selected word.",
       recentQuizAnswers.length ? `Recent quiz answers to avoid repeating: ${recentQuizAnswers.join(", ")}` : "No recent quiz answers yet.",
@@ -1256,6 +1262,8 @@ const voiceSamples: Partial<Record<CardLanguage, string>> = {
   it: "Ciao, questa è una prova della voce.",
   pt: "Olá, este é um teste de voz.",
   ru: "Здравствуйте, это проверка голоса.",
+  th: "สวัสดี นี่คือการทดสอบเสียง",
+  id: "Halo, ini adalah tes suara.",
 };
 
 /** The voices offered to the LLM (and the settings screen) for one language. */
@@ -3010,11 +3018,14 @@ function AppSettingsPanel({
         const batch = batches[i];
         setFillingStatus(`Querying AI for batch ${i + 1}/${batches.length}...`);
 
-        const prompt = `Provide compact, IELTS-focused English and Vietnamese meanings for the following vocabulary items.
+        const prompt = `Provide compact English and Vietnamese meanings for the following vocabulary items, for a Vietnamese learner. Each item names the language it belongs to.
 Rules:
 - meaningEn must be a short, clear definition in simple English.
-- meaningVi must be a natural, concise Vietnamese translation.
+- meaningVi must be the most common meaning in natural, concise Vietnamese (add a second sense after "; " only when it is just as common).
+- Read each word in its own language: the same spelling can mean something else in another language.
+- For English words prefer the sense most useful for IELTS.
 - Ensure the definitions fit the specified part of speech and topic context.
+- Return the "word" value exactly as given.
 
 Return ONLY a JSON object containing the updates in this exact schema:
 {
@@ -3028,7 +3039,7 @@ Return ONLY a JSON object containing the updates in this exact schema:
 }
 
 Words to define:
-${batch.map((c) => `- Word: "${c.word}", Part of speech: "${c.partOfSpeech}", Topic: "${c.topic}"`).join("\n")}`;
+${batch.map((c) => `- Word: "${c.word}", Language: "${languageInfo(c.language).nameEn}", Part of speech: "${c.partOfSpeech}", Topic: "${c.topic}"`).join("\n")}`;
 
         const response = await fetchLlm(settings, {
           model: settings.model,
@@ -3036,7 +3047,7 @@ ${batch.map((c) => `- Word: "${c.word}", Part of speech: "${c.partOfSpeech}", To
           messages: [
             {
               role: "system",
-              content: "You are a professional English-Vietnamese IELTS dictionary assistant. You must return only valid JSON matching the requested schema.",
+              content: "You are a professional multilingual dictionary assistant for Vietnamese learners. You must return only valid JSON matching the requested schema.",
             },
             {
               role: "user",
@@ -6219,6 +6230,7 @@ function GlobalAgentPanel({
                 "If format is story, use exactly one speaker named Narrator. If format is announcement, use exactly one speaker named Announcer.",
                 "Choose a fresh situation that differs from recent situations.",
                 "For conversation, use 8-10 short natural turns. For story or announcement, return 1-3 paragraphs under the same speaker; each paragraph should contain 2-4 connected sentences.",
+                `Default register: ${other.style}; adjust it to the relationship between the speakers so the dialogue sounds natural.`,
                 `'text': MUST contain ONLY natural spoken ${other.nameEn} written in ${other.writing}. Never put a transliteration, a translation, or parentheses in 'text'. The voice synthesizer will read this field directly.`,
                 other.latinScript
                   ? ""

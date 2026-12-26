@@ -31,7 +31,7 @@ export function drillPrompt(
       "Mix these fun practice kinds across the batch: scenario, rescue, collocation, error_spotting, trap, reverse.",
       "scenario: practical daily life / travel / food / casual chat scenario in simplified Chinese characters with Pinyin.",
       "rescue: a friendly conversation line that sounds awkward or slightly incorrect, asking the learner to pick the natural word/phrase.",
-      "collocation: pick the natural daily compound or collocation (e.g. đi chợ, ăn cơm, uống trà, xem phim...).",
+      "collocation: pick the word that completes a natural everyday compound or collocation (e.g. 喝茶, 看电影, 打电话).",
       "error_spotting: show a short everyday Chinese sentence with one wrong word/character. The 4 choices are words from the sentence, and the answer is the wrong one.",
       "trap: test a common casual confusion such as homophones, wrong measure word (lượng từ), confusing character radicals, or Pinyin tone confusion.",
       "reverse: give a clear Vietnamese meaning or Sino-Vietnamese (âm Hán Việt) hint and ask the learner to pick the matching Chinese word.",
@@ -69,10 +69,11 @@ export function drillPrompt(
       "rescue: a sentence that sounds awkward or slightly incorrect, asking the learner to pick the natural word/phrase.",
       "collocation: pick the word that naturally completes a common collocation or fixed phrase.",
       `error_spotting: show a short ${name} sentence with one wrong word. The 4 choices are words from the sentence, and the answer is the wrong one.`,
-      "trap: test a common confusion such as similar-looking words, similar sounds, false friends for Vietnamese learners, wrong particle/preposition, or wrong word form.",
+      `trap: test a confusion Vietnamese learners of ${name} really make, such as: ${other.pitfalls}.`,
       `reverse: give a clear Vietnamese meaning and ask the learner to pick the matching ${name} word.`,
+      `Write ${name} sentences in ${other.style}.`,
       `Return exactly 4 choices written in ${other.writing} for all questions.`,
-      "One choice must be the answer. The other choices must be realistic distractors based on spelling, sound, or meaning.",
+      "One choice must be the answer. The other choices must be realistic distractors based on form, sound, or meaning.",
       "Randomize the answer position across A/B/C/D.",
       `The explanation must be warm and helpful in Vietnamese, quoting the ${name} words${readingAid(other)}.`,
       "whyWrong must briefly explain why each wrong choice is wrong in friendly Vietnamese.",
@@ -166,7 +167,7 @@ export function readingPrompt(
       `Active context: ${contextDescription}.`,
       "The targetVocabularyIndex is ordered by learning priority: new and learning words first, mastered words last. Prefer earlier unmastered words for target vocabulary.",
       weaknessContext,
-      `Create a realistic and interesting ${name} reading passage written in ${other.writing} (topics: daily life, culture, education, technology, work).`,
+      `Create a realistic and interesting ${name} reading passage written in ${other.writing} (topics: daily life, culture, education, technology, work). Use ${other.style}.`,
       isGapFill
         ? `Gap-fill passage: create a passage of ${lengthRange(other, [120, 180], [90, 140])} with 3-6 numbered blanks formatted exactly as [1] _____, [2] _____, [3] _____, etc. Each blank tests vocabulary in context.`
         : `Full passage: create a ${name} reading passage of ${lengthRange(other, [200, 350], [160, 280])}. Mix question types: True/False/Not Given, multiple choice (4 choices). Ask 3-6 questions.`,
@@ -243,7 +244,7 @@ export function articlePracticePrompt(
     const name = other.nameEn;
     return [
       `You are creating one short ${name} article practice set for a vocabulary learning app used by Vietnamese learners.`,
-      `This is a focused reading article written in ${other.writing} that teaches vocabulary in context.`,
+      `This is a focused reading article written in ${other.writing} that teaches vocabulary in context. Use ${other.style}.`,
       `Active context: ${contextDescription}.`,
       "Use targetVocabularyIndex as the target vocabulary source.",
       weaknessContext,

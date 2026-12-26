@@ -31,13 +31,14 @@ export function revisePracticePrompt(
     isChinese
       ? "Revise the draft so it is realistic, grammatically correct, and useful for Chinese learners."
       : other
-        ? `Revise the draft so it is realistic, grammatically correct ${other.nameEn} written in ${other.writing}, and useful for Vietnamese learners.`
+        ? `Revise the draft so it is realistic, grammatically correct ${other.nameEn} written in ${other.writing} (${other.style}), and useful for Vietnamese learners.`
         : "Revise the draft so it is realistic, grammatically correct, and useful for IELTS learners.",
     "Fix these quality issues:",
     ...report.issues.slice(0, 10).map((issue) => `- ${issue}`),
     "Requirements:",
     "- Keep correct answers inside choices.",
     "- Use plausible distractors, not obviously unrelated choices.",
+    ...(other ? [`- Good distractors reflect what Vietnamese learners of ${other.nameEn} really confuse: ${other.pitfalls}.`] : []),
     isChinese
       ? "- Explanations must teach the trap or usage briefly in Vietnamese with Chinese characters and Pinyin when useful."
       : other

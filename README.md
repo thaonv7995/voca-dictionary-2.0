@@ -28,7 +28,7 @@
 
 - **Đa người dùng** — JWT (access + refresh xoay vòng), bcrypt, vai trò `ADMIN`.
 - **Kho từ riêng theo user** — mỗi tài khoản có danh sách độc lập (tìm kiếm/lọc, flashcard, cấp độ, tạo thẻ bằng AI, phát âm). Nội dung một từ chỉ sinh bằng LLM **một lần**, user khác thêm cùng từ sẽ được **copy** (tiết kiệm token).
-- **10 ngôn ngữ học** — English, 中文, 日本語, 한국어, Français, Deutsch, Español, Italiano, Português, Русский. Nghĩa và giải thích luôn bằng tiếng Việt; mỗi ngôn ngữ có kho từ, cách đọc (IPA, pinyin, kana, romaja, phiên âm Latin…) và giọng đọc riêng.
+- **12 ngôn ngữ học** — English, 中文, 日本語, 한국어, Français, Deutsch, Español, Italiano, Português, Русский, ไทย, Bahasa Indonesia. Nghĩa và giải thích luôn bằng tiếng Việt; mỗi ngôn ngữ có kho từ, cách đọc (IPA, pinyin, kana, romaja, phiên âm Latin có dấu thanh…), giọng đọc và bộ quy tắc sinh thẻ riêng (JLPT/TOPIK/HSK/CEFR, giống của danh từ, thể của động từ, lượng từ, âm Hán Việt, lỗi người Việt hay mắc…).
 - **Chọn ngôn ngữ khi bắt đầu** — tài khoản chưa cài đặt sẽ được hỏi muốn học ngôn ngữ nào (chọn một hoặc nhiều); đổi lại bất cứ lúc nào ở nút cạnh bộ chuyển ngôn ngữ hoặc trong Settings → Học tập. Bỏ chọn một ngôn ngữ chỉ ẩn kho từ đó, không xóa thẻ.
 - **English và Hán ngữ chuyên sâu** — hai ngôn ngữ này giữ giao diện và prompt riêng (IELTS cho English; pinyin, Hán Việt, ô tập viết Hán tự và phiếu A4 cho Hán ngữ). Các ngôn ngữ còn lại dùng chung một bộ prompt theo hồ sơ ngôn ngữ.
 - **Mobile Hán ngữ** — kế hoạch triển khai parity với web nằm tại [`docs/ios-hanzi-plan.md`](docs/ios-hanzi-plan.md).

@@ -23,7 +23,27 @@ class LanguagesTest {
             assertFalse(l.nativeName().isBlank());
             assertTrue(l.voiceFemale().endsWith("Neural") && l.voiceMale().endsWith("Neural"));
         }
-        assertEquals(10, codes.size());
+        assertEquals(12, codes.size());
+        assertEquals("th", Languages.find("th-TH").orElseThrow().code());
+        assertEquals("id", Languages.find("id_ID").orElseThrow().code());
+    }
+
+    @Test
+    void everyLanguageCarriesItsOwnPromptProfile() {
+        for (Languages.Language l : Languages.all()) {
+            assertFalse(l.level().isBlank(), l.code() + " has no level scale");
+            assertFalse(l.memory().isBlank(), l.code() + " has no memory aid");
+            assertFalse(l.pitfalls().isBlank(), l.code() + " has no learner pitfalls");
+            boolean dedicated = "en".equals(l.code()) || "zh-CN".equals(l.code());
+            // English and Chinese have hand-written prompts; the others are driven by the profile.
+            assertEquals(dedicated, l.style().isBlank(), l.code() + " style");
+            assertEquals(dedicated, l.cardRules().isEmpty(), l.code() + " card rules");
+        }
+        assertTrue(Languages.of("ja").level().contains("JLPT"));
+        assertTrue(Languages.of("ko").level().contains("TOPIK"));
+        assertTrue(Languages.of("zh-CN").level().contains("HSK"));
+        assertFalse(Languages.of("th").latinScript());
+        assertTrue(Languages.of("id").latinScript());
     }
 
     @Test

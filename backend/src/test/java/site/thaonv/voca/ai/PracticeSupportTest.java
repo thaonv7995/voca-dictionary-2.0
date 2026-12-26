@@ -87,10 +87,101 @@ class PracticeSupportTest {
     }
 
     @Test
-    void preservesEnglishPromptsByDefault() {
+    void cardPromptsCarryTheRulesOfTheirOwnLanguage() {
+        String japanese = prompts.cardCreationPrompt(List.of("食べる"), "ja");
+        assertTrue(japanese.contains("JLPT level (N5-N1)"));
+        assertTrue(japanese.contains("godan, ichidan or irregular"));
+        assertTrue(japanese.contains("HỌC SINH"));
+        assertTrue(japanese.contains("です/ます"));
+
+        String korean = prompts.cardCreationPrompt(List.of("학생"), "ko");
+        assertTrue(korean.contains("TOPIK level (1-6)"));
+        assertTrue(korean.contains("Hanja"));
+        assertTrue(korean.contains("Korean sentence | Romaja | Vietnamese translation"));
+
+        String german = prompts.cardCreationPrompt(List.of("Tisch"), "de");
+        assertTrue(german.contains("der Tisch, die Tische"));
+        assertTrue(german.contains("CEFR level (A1-C2)"));
+        assertTrue(german.contains("der/die/das"));
+        assertFalse(german.contains("JLPT"));
+
+        String french = prompts.cardCreationPrompt(List.of("pomme"), "fr");
+        assertTrue(french.contains("être or avoir"));
+        String spanish = prompts.cardCreationPrompt(List.of("casa"), "es");
+        assertTrue(spanish.contains("ser vs estar"));
+        String italian = prompts.cardCreationPrompt(List.of("casa"), "it");
+        assertTrue(italian.contains("essere or avere"));
+        String portuguese = prompts.cardCreationPrompt(List.of("casa"), "pt");
+        assertTrue(portuguese.contains("Brazilian Portuguese"));
+        String russian = prompts.cardCreationPrompt(List.of("делать"), "ru");
+        assertTrue(russian.contains("aspect partner"));
+        assertTrue(russian.contains("Russian sentence | Latinh hóa | Vietnamese translation"));
+
+        String thai = prompts.cardCreationPrompt(List.of("หมา"), "th");
+        assertTrue(thai.contains("Thai vocabulary card data"));
+        assertTrue(thai.contains("ลักษณนาม"));
+        assertTrue(thai.contains("tone and vowel length of every syllable"));
+        assertTrue(thai.contains("Thai sentence | Latinh hóa | Vietnamese translation"));
+
+        String indonesian = prompts.cardCreationPrompt(List.of("membeli"), "id");
+        assertTrue(indonesian.contains("kata dasar"));
+        assertTrue(indonesian.contains("Indonesian sentence | Vietnamese translation"));
+
+        String chinese = prompts.cardCreationPrompt(List.of("朋友"), "zh-CN");
+        assertTrue(chinese.contains("HSK level"));
+        assertTrue(chinese.contains("measure word"));
+        assertTrue(chinese.contains("BẰNG HỮU"));
+        assertTrue(chinese.contains("Chinese | Pinyin | Vietnamese"));
+
+        // Every prompt asks for the same fields, so one parser serves all languages.
+        for (String code : List.of("en", "zh-CN", "ja", "ko", "fr", "de", "es", "it", "pt", "ru", "th", "id")) {
+            String prompt = prompts.cardCreationPrompt(List.of("a", "b"), code);
+            assertTrue(prompt.contains("word, pronunciation, partOfSpeech, topic, frequency, meaningEn, meaningVi, "
+                    + "useCases, examples, memoryTip, toeicTrap, practicePrompt, answer"), code);
+            assertTrue(prompt.contains("exactly 2 entries"), code);
+        }
+    }
+
+    @Test
+    void practicePromptsUseTheLearnerPitfallsOfTheLanguage() {
+        List<String> index = List.of("หมา", "กิน");
+
+        String drill = prompts.drillPrompt(index, null, 3, "All", "none", "th");
+        assertTrue(drill.contains("everyday Thai vocabulary practice"));
+        assertTrue(drill.contains("five tones"));
+        assertTrue(drill.contains("written in Thai script"));
+
+        assertTrue(prompts.drillPrompt(List.of("Haus"), null, 3, "All", "none", "de").contains("two-way prepositions"));
+        assertTrue(prompts.assistantSystemPrompt("id").contains("meN-"));
+        assertTrue(prompts.assistantSystemPrompt("ja").contains("âm Hán Việt"));
+        assertTrue(prompts.assistantSystemPrompt("zh-CN").contains("measure words"));
+
+        String reading = prompts.readingPrompt(List.of("rumah"), null, "part7", "All", "none", "id");
+        assertTrue(reading.contains("id_passage"));
+        assertTrue(reading.contains("bahasa baku"));
+        assertTrue(reading.contains("[\"Đúng\", \"Sai\", \"Không đề cập\"]"));
+        assertFalse(reading.contains("Each question must have exactly 4 answer choices"));
+    }
+
+    @Test
+    void englishPromptsStayIeltsAcademicWithoutToeicLeftovers() {
         assertTrue(prompts.assistantSystemPrompt(null).contains("IELTS vocabulary tutor"));
         assertTrue(prompts.drillPrompt(List.of("mitigate"), null, 5, "All", "none", "en")
                 .contains("IELTS vocabulary drills"));
+
+        for (String format : List.of("part6", "part7")) {
+            String reading = prompts.readingPrompt(List.of("mitigate"), null, format, "All", "none", "en");
+            assertTrue(reading.contains("\"documentType\":\"academic_passage\""), format);
+            assertFalse(reading.toLowerCase().contains("email"), format);
+        }
+        String article = prompts.articlePrompt(List.of("mitigate"), null, "All", "none", "en");
+        assertFalse(article.contains("business article"));
+        assertFalse(article.contains("workplace"));
+
+        String card = prompts.cardCreationPrompt(List.of("mitigate"), "en");
+        assertTrue(card.contains("IELTS-focused"));
+        assertTrue(card.contains("CEFR level (A1-C2)"));
+        assertTrue(card.contains("do not mention TOEIC"));
     }
 
     @Test
