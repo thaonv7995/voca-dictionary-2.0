@@ -36,7 +36,7 @@ type Notice = { tone: "success" | "info" | "error"; text: string; card?: RecentC
 type Recent = { sessionId: string; cards: RecentCard[] };
 const idleReading: ReadingStatus = { enabled: false, highlights: true, meanings: true, quickAdd: true, matches: 0, scanning: false, ai: false };
 const intentLifetime = 15 * 60_000;
-type ReadingChange = "scan" | "ai" | Extract<ReadingRequest,
+type ReadingChange = "scan" | "ai" | "restore" | "reset" | Extract<ReadingRequest,
   { kind: "reading:disable" | "reading:highlights" | "reading:meanings" | "reading:quick-add" }>;
 
 function blankDraft(language: Language = "en"): Draft {
@@ -96,9 +96,26 @@ function ServerSettings({ origin, signedIn, close }: { origin: string; signedIn:
   );
 }
 
-function LoginForm({ hasDraft, origin, openSettings }: { hasDraft: boolean; origin: string; openSettings: () => void }) {
+function LoginForm({ hasDraft, origin, openSettings, restoreError, retry }: {
+  hasDraft: boolean;
+  origin: string;
+  openSettings: () => void;
+  restoreError?: string;
+  retry: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  async function forget() {
+    setBusy(true);
+    try {
+      await background<void>({ kind: "forget", origin });
+      retry();
+    } catch (problem) {
+      setError(friendlyError(problem));
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -109,6 +126,7 @@ function LoginForm({ hasDraft, origin, openSettings }: { hasDraft: boolean; orig
     try {
       await background<SessionView>({
         kind: "login", origin, email: String(fields.get("email")).trim(), password: String(fields.get("password")),
+        remember: fields.has("remember"),
       });
       form.reset();
     } catch (problem) {
@@ -126,9 +144,20 @@ function LoginForm({ hasDraft, origin, openSettings }: { hasDraft: boolean; orig
         <span className="hint server-origin">{origin}</span>
         <button type="button" className="text-button" disabled={busy} onClick={openSettings}>Đổi máy chủ</button>
       </div>
+      {restoreError && <div className="restore-notice">
+        <p role="status">{restoreError}</p>
+        <div className="server-actions">
+          <button className="text-button" type="button" disabled={busy} onClick={retry}>Thử lại</button>
+          <button className="text-button" type="button" disabled={busy} onClick={() => void forget()}>Quên đăng nhập</button>
+        </div>
+      </div>}
       <form onSubmit={submit}>
         <label>Email<input name="email" type="email" required autoComplete="username" /></label>
         <label>Mật khẩu<input name="password" type="password" required autoComplete="current-password" /></label>
+        <label className="remember">
+          <input type="checkbox" name="remember" defaultChecked disabled={busy} />
+          Ghi nhớ đăng nhập trên thiết bị này
+        </label>
         {error && <p className="notice error" role="alert">{error}</p>}
         <button className="primary" disabled={busy}>{busy ? "Đang đăng nhập…" : "Đăng nhập"}</button>
       </form>
@@ -139,12 +168,27 @@ function LoginForm({ hasDraft, origin, openSettings }: { hasDraft: boolean; orig
 function ReadingPanel({ session, windowId }: { session: SessionView; windowId: number | undefined }) {
   const tab = useActiveTab(windowId);
   const [report, setReport] = useState<{ tabId: number; status: ReadingStatus }>();
+  const [cached, setCached] = useState<{ tabId: number; url: string }>();
   const [busyTab, setBusyTab] = useState<number>();
   const [error, setError] = useState<{ tabId: number; message: string }>();
   const busy = useRef(false);
   const tabId = tab?.id;
   const status = report && report.tabId === tabId ? report.status : idleReading;
+  const hasCache = !!cached && cached.tabId === tabId && cached.url === tab?.url;
 
+  useEffect(() => {
+    const pageUrl = tab?.url;
+    if (tabId === undefined || tab?.status !== "complete" || !pageUrl || !/^https?:\/\//u.test(pageUrl) || status.analysisId) {
+      setCached(undefined);
+      return;
+    }
+    // Opening Voca grants activeTab again when returning from another site.
+    let live = true;
+    void background<boolean>({ kind: "reading:cache", sessionId: session.id, tabId, pageUrl, action: "auto" })
+      .then(hit => { if (live) setCached(hit ? { tabId, url: pageUrl } : undefined); })
+      .catch(() => { if (live) setCached(undefined); });
+    return () => { live = false; };
+  }, [session.id, tabId, tab?.status, tab?.url, status.analysisId]);
 
   useEffect(() => {
     if (tabId === undefined) return;
@@ -187,6 +231,14 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
         await background<void>({ kind: "reading:analyze", tabId: target, sessionId: session.id, pageUrl: expectedUrl });
         window.close();
         return;
+      } else if (change === "restore" || change === "reset") {
+        if (!expectedUrl) return;
+        const hit = await background<boolean>({
+          kind: "reading:cache", tabId: target, sessionId: session.id, pageUrl: expectedUrl, action: change,
+        });
+        if (!hit) setCached(undefined);
+        if (change === "reset" && isPopup) window.close();
+        return;
       } else {
         next = await sendReading(target, change);
       }
@@ -215,7 +267,7 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
         {reading && <>
           <div className="reading-header">
             <span className="read-state" role="status"><span className="dot" />
-              {status.ai ? "Đọc với AI" : "Kho từ"} · {summary}
+              {status.fromCache ? "Bản AI đã lưu" : status.ai ? "Đọc với AI" : "Kho từ"} · {summary}
             </span>
             <button className="text-button" type="button" disabled={disabled}
               onClick={() => handle({ kind: "reading:disable" })}>Tắt trên tab</button>
@@ -255,11 +307,24 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
               }
             }}><LoaderCircle size={16} className="spin" /><span>Dừng phân tích</span></button> :
             <button type="button" className="command ai" disabled={disabled} onClick={() => handle("ai")}>
-              <Sparkles size={16} /><span>{status.ai ? "Phân tích lại bằng AI" : "Phân tích trang bằng AI"}
-                <small>Gửi phần chữ tới Voca và AI.</small>
+              <Sparkles size={16} /><span>{status.ai || hasCache ? "Phân tích lại bằng AI" : "Phân tích trang bằng AI"}
+                <small>{hasCache ? "Gửi lại nội dung để cập nhật bản đã lưu." : "Gửi phần chữ tới Voca và AI."}</small>
               </span>
               <ChevronRight size={15} />
             </button>}
+          {hasCache && !status.analysisId && <div className="cache-actions">
+            {status.ai ? <span className="hint">Đã lưu trên máy</span> :
+              <button className="text-button" type="button" disabled={disabled} onClick={() => handle("restore")}>
+                Dùng bản AI đã lưu
+              </button>}
+            <button className="text-button" type="button" disabled={disabled} onClick={() => handle("reset")}
+              title="Xóa bản phân tích AI của riêng trang này và tải lại trang">
+              Xóa cache và tải lại
+            </button>
+          </div>}
+          {hasCache && status.cacheMismatch && <p className="hint">
+            Một số đoạn không còn khớp với bản đã lưu. Phân tích lại để cập nhật nội dung mới.
+          </p>}
         </div>
       </>}
       {error && error.tabId === tabId && <p className="notice error" role="alert">{error.message}</p>}
@@ -268,7 +333,7 @@ function ReadingPanel({ session, windowId }: { session: SessionView; windowId: n
 }
 
 function App() {
-  const connection = useConnection();
+  const { connection, retry } = useConnection();
   const session = connection?.session;
   const origin = connection?.origin ?? DEFAULT_ORIGIN;
   const windowId = useWindowId();
@@ -449,7 +514,8 @@ function App() {
           </div>}
           <ServerSettings origin={origin} signedIn={!!session} close={() => setSettingsOpen(false)} />
         </>
-        : !session ? <LoginForm key={origin} origin={origin} hasDraft={hasWord} openSettings={() => setSettingsOpen(true)} />
+        : !session ? <LoginForm key={origin} origin={origin} hasDraft={hasWord} openSettings={() => setSettingsOpen(true)}
+            restoreError={connection.restoreError} retry={retry} />
         : <section className="capture" aria-label="Thêm vào Voca">
           <form onSubmit={addCard}>
             <div className="term">

@@ -1,10 +1,12 @@
-import type { ReadingRequest, ReadingStatus } from "../shared/messages";
-import type { AnalyzedSegment, PageSnapshot, PageTerm } from "../shared/page-analysis";
+import type { CacheNotification, ReadingRequest, ReadingStatus } from "../shared/messages";
+import type { AnalyzedSegment, CachedAnalysis, PageSnapshot, PageTerm } from "../shared/page-analysis";
+import { watchHardReload } from "./hard-reload";
+import { cacheParagraphs, restoreParagraphs } from "./cached-terms";
 import { LEVEL_LABELS, guessLanguage, termKey, type Level, type ReadingCard } from "../shared/model";
 import { combineMatches, createMatcher, type Match } from "./matcher";
 import { createPageProgress } from "./page-progress";
 import { createQuickAdd } from "./quick-add";
-import { capturePage, type BlockPosition, type CapturedPage } from "./page-snapshot";
+import { capturePage, collectPositions, type BlockPosition, type PagePositions } from "./page-snapshot";
 import { createReadingTooltip, type TooltipEntry, type TooltipTarget } from "./reading-tooltip";
 import { readingPronunciation, recordAnalysis, repeatedPhrases, usefulTerm } from "./reading-terms";
 import { createReadingGlosses } from "./reading-glosses";
@@ -22,7 +24,7 @@ const excluded = [
 
 type ReadingMatch = Match & { term?: PageTerm; continuation?: boolean };
 type AnalyzedText = { text: string; matches: ReadingMatch[] };
-type ActiveSnapshot = Omit<CapturedPage, "response"> & { id: string; appliedSession?: string; received: AnalyzedSegment[] };
+type ActiveSnapshot = PagePositions & { id: string; appliedSession?: string; received: AnalyzedSegment[] };
 type Part = { match: ReadingMatch; range: Range; target: TooltipTarget; layer: Highlight; entry: TooltipEntry };
 
 function readingRoot(): HTMLElement | undefined {
@@ -48,6 +50,11 @@ function install(): void {
   let meanings = true;
   let quickAdd = true;
   let ai = false;
+  let fromCache = false;
+  let cacheMismatch = false;
+  let pageUrl = location.href;
+  let cacheSession: string | undefined;
+  let retryTimer: number | undefined;
   let root: HTMLElement | undefined;
   let snapshot: ActiveSnapshot | undefined;
   let matcher = createMatcher([]);
@@ -255,7 +262,7 @@ function install(): void {
     schedule();
   }
 
-  function alignPage(captured: Pick<CapturedPage, "root" | "positions">, blocks: AnalyzedSegment[]): Map<Text, AnalyzedText> {
+  function alignPage(captured: Pick<PagePositions, "root" | "positions">, blocks: AnalyzedSegment[]): Map<Text, AnalyzedText> {
     const byNode = new Map<Text, AnalyzedText>();
     for (const block of blocks) {
       const position = captured.positions.get(block.id);
@@ -301,6 +308,54 @@ function install(): void {
     schedule();
   }
 
+  function startReading(captured: PagePositions, blocks: AnalyzedSegment[], id: string, cards: ReadingCard[]) {
+    inlineGroups = new Map([...captured.positions].filter(([, group]) => group.pieces.length > 1));
+    analyzedText = alignPage(captured, blocks);
+    ai = true;
+    pageUrl = captured.url;
+    cacheSession = id;
+    sessionId = id;
+    vocabulary = cards;
+    setQuickAddSession(quickAdd ? sessionId : undefined);
+    scan();
+  }
+
+  function restoreCached(message: Extract<ReadingRequest, { kind: "reading:restore" }>, attempt = 0, restored = 0) {
+    if (location.href !== message.url || progress.id() || snapshot) return;
+    pageUrl = message.url;
+    cacheSession = message.sessionId;
+    const captured = collectPositions(readingRoot(), excluded);
+    const { paragraphs, preferences } = message.analysis;
+    const blocks = restoreParagraphs(captured.positions, paragraphs);
+    // A client-rendered article may not exist yet at tabs.onUpdated("complete").
+    const incomplete = blocks.length < paragraphs.length || !captured.root;
+    cacheMismatch = incomplete && attempt === 5;
+    if (cacheMismatch) void chrome.runtime.sendMessage({ kind: "reading:changed" }).catch(() => {});
+    if (incomplete && !cacheMismatch) {
+      retryTimer = window.setTimeout(() => restoreCached(message, attempt + 1, blocks.length), 200 * 2 ** attempt);
+    }
+    if (!captured.root || (paragraphs.length && !blocks.length)) return;
+    if (attempt && restored === blocks.length && fromCache && root === captured.root && analyzedText.size) return;
+    if (!attempt || !fromCache) ({ highlights, meanings, quickAdd } = preferences);
+    startReading(captured, blocks, message.sessionId, attempt && fromCache ? vocabulary : message.cards);
+    fromCache = true;
+    if (attempt) void chrome.runtime.sendMessage({ kind: "reading:changed" }).catch(() => {});
+  }
+
+  function savePreferences() {
+    if (!ai || !sessionId || pageUrl !== location.href) return;
+    void chrome.runtime.sendMessage({
+      kind: "reading:preferences", sessionId, url: pageUrl, preferences: { highlights, meanings, quickAdd },
+    } satisfies CacheNotification).catch(() => {});
+  }
+
+  window.addEventListener("pagehide", () => window.clearTimeout(retryTimer));
+  watchHardReload(() => {
+    if (!cacheSession || location.href !== pageUrl) return;
+    void chrome.runtime.sendMessage({ kind: "reading:hard-reload", sessionId: cacheSession, url: pageUrl } satisfies CacheNotification)
+      .catch(() => {});
+  });
+
   function partAt(node: Node | null, offset: number, point?: PointerEvent | MouseEvent) {
     if (!highlights || !(node instanceof Text)) return;
     return annotations.get(node)?.find(({ range }) => {
@@ -317,21 +372,24 @@ function install(): void {
   }
 
   document.addEventListener("selectionchange", () => {
-    if (sessionId && !window.getSelection()?.isCollapsed) tooltip.hide();
+    if (sessionId && !window.getSelection()?.isCollapsed) {
+      glosses.hover();
+      tooltip.hide();
+    }
   });
   document.addEventListener("pointermove", (event) => {
-    if (event.target instanceof Element && event.target.closest("[data-voca-tooltip]")) return;
-    if (event.buttons || !window.getSelection()?.isCollapsed) return;
-    const part = pointerPart(event);
+    if (!sessionId || !highlights) return;
+    const part = event.pointerType !== "touch" && !event.buttons && window.getSelection()?.isCollapsed
+      ? pointerPart(event) : undefined;
     glosses.hover(part?.match.term ?? part);
-    if (part) tooltip.show(part.target, false);
-    else tooltip.deferHide();
   }, { passive: true });
-  document.addEventListener("pointerout", (event) => { if (!event.relatedTarget) { glosses.hover(); tooltip.deferHide(); } }, { passive: true });
+  document.addEventListener("pointerout", (event) => { if (!event.relatedTarget) glosses.hover(); }, { passive: true });
+  document.addEventListener("pointerdown", () => glosses.hover(), { passive: true, capture: true });
+  window.addEventListener("blur", () => glosses.hover());
   document.addEventListener("click", (event) => {
     if (!event.isTrusted || !window.getSelection()?.isCollapsed) return;
     const part = pointerPart(event);
-    if (part && !(event.target instanceof Element && event.target.closest("a"))) tooltip.show(part.target, true);
+    if (part && !(event.target instanceof Element && event.target.closest("a"))) tooltip.show(part.target);
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.defaultPrevented || !event.isTrusted
@@ -341,14 +399,17 @@ function install(): void {
     const part = partAt(selection.focusNode, selection.focusOffset);
     if (!part) return;
     event.preventDefault();
-    tooltip.show(part.target, true, true);
+    tooltip.show(part.target, true);
   });
 
-  chrome.runtime.onMessage.addListener((message: ReadingRequest, sender, respond: (status: ReadingStatus | PageSnapshot | null) => void) => {
+  chrome.runtime.onMessage.addListener((message: ReadingRequest, sender, respond: (status: ReadingStatus | PageSnapshot | (CachedAnalysis & { cards: ReadingCard[] }) | null) => void) => {
     if (sender.id !== chrome.runtime.id || !message.kind?.startsWith("reading:")) return;
     switch (message.kind) {
       case "reading:begin":
-        if (message.url === location.href) progress.start(message.job);
+        if (message.url === location.href) {
+          window.clearTimeout(retryTimer);
+          progress.start(message.job);
+        }
         break;
       case "reading:progress":
         if (progress.id() === message.job) progress.update(message.done, message.total, message.failed);
@@ -366,16 +427,30 @@ function install(): void {
         respond(response);
         return;
       }
-      case "reading:ai-end":
+      case "reading:ai-end": {
+        let result = null;
         if (snapshot?.id === message.snapshotId) {
           if (ai && sessionId && snapshot.appliedSession === sessionId && snapshot.root === root && snapshot.url === location.href) {
             const extra = repeatedPhrases(snapshot.received);
             if (extra.length) appendBatch(alignPage(snapshot, extra));
+            if (message.complete) result = {
+              paragraphs: cacheParagraphs(snapshot.positions, [...snapshot.received, ...extra]),
+              preferences: { highlights, meanings, quickAdd }, cards: vocabulary,
+            };
           }
           snapshot = undefined;
         }
-        respond(null);
+        respond(result);
         return;
+      }
+      case "reading:restore":
+        if (message.url !== location.href || progress.id() || snapshot || (sessionId && !message.manual)) {
+          respond(null);
+          return;
+        }
+        window.clearTimeout(retryTimer);
+        restoreCached(message);
+        break;
       case "reading:ai-apply":
         if (progress.id() !== message.job || !snapshot || snapshot.id !== message.snapshotId || snapshot.url !== location.href
           || !snapshot.root?.isConnected || snapshot.root !== readingRoot()) {
@@ -397,16 +472,16 @@ function install(): void {
         }
         snapshot.appliedSession = message.sessionId;
         recordAnalysis(snapshot.received, message.blocks);
-        inlineGroups = new Map([...snapshot.positions].filter(([, group]) => group.pieces.length > 1));
-        analyzedText = alignPage(snapshot, message.blocks);
-        ai = true;
+        fromCache = false;
+        cacheMismatch = false;
         highlights = true;
-        sessionId = message.sessionId;
-        vocabulary = message.cards;
-        setQuickAddSession(quickAdd ? sessionId : undefined);
-        scan();
+        startReading(snapshot, message.blocks, message.sessionId, message.cards);
         break;
       case "reading:enable":
+        window.clearTimeout(retryTimer);
+        pageUrl = location.href;
+        fromCache = false;
+        cacheMismatch = false;
         progress.cancel();
         inlineGroups.clear();
         ai = false;
@@ -459,17 +534,25 @@ function install(): void {
       case "reading:highlights":
         highlights = message.visible;
         updateVisibility();
+        savePreferences();
         break;
       case "reading:meanings":
         meanings = message.visible;
         updateVisibility();
+        savePreferences();
         break;
       case "reading:quick-add":
         quickAdd = message.visible;
         setQuickAddSession(quickAdd ? sessionId : undefined);
+        savePreferences();
         break;
       case "reading:disable":
-        if (!message.sessionId || sessionId === message.sessionId) {
+        if (!message.sessionId || !sessionId || sessionId === message.sessionId) {
+          window.clearTimeout(retryTimer);
+          if (pageUrl !== location.href) cacheSession = undefined;
+          pageUrl = location.href;
+          fromCache = false;
+          cacheMismatch = false;
           progress.cancel();
           sessionId = undefined;
           vocabulary = [];
@@ -490,7 +573,10 @@ function install(): void {
     for (const parts of annotations.values()) {
       for (const { match } of parts) if (!match.continuation) matches++;
     }
-    respond({ enabled: !!sessionId, highlights, meanings, quickAdd, matches, scanning: pending.size > 0, ai, analysisId: progress.id() });
+    respond({
+      enabled: !!sessionId, highlights, meanings, quickAdd, matches, scanning: pending.size > 0,
+      ai, fromCache, cacheMismatch, pageUrl, analysisId: progress.id(),
+    });
     // The toolbar, side panel and inline actions can all change the same tab.
     if (message.kind !== "reading:status" && message.kind !== "reading:progress" && (message.kind !== "reading:upsert" || sessionId === message.sessionId)) {
       void chrome.runtime.sendMessage({ kind: "reading:changed" }).catch(() => {});

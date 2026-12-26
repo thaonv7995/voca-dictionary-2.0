@@ -26,8 +26,9 @@ export function useSessionValue<T>(key: string | undefined): T | undefined {
   return value && value.key === key ? value.data : undefined;
 }
 
-export function useConnection(): Connection | undefined {
+export function useConnection() {
   const [connection, setConnection] = useState<Connection>();
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     let sequence = 0;
@@ -47,8 +48,11 @@ export function useConnection(): Connection | undefined {
       live = false;
       chrome.storage.onChanged.removeListener(listen);
     };
-  }, []);
-  return connection;
+  }, [attempt]);
+  return { connection, retry: () => {
+    setConnection(undefined);
+    setAttempt(value => value + 1);
+  } };
 }
 
 export function useWindowId(): number | undefined {

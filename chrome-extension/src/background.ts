@@ -1,37 +1,37 @@
 import { startAnalysis, stopAnalysis, stopAllAnalyses } from "./analysis";
 import {
   ADD_MENU, AI_READING_MENU, AI_READING_TITLE, LOCAL_READING_TITLE, PANEL_PATH, POPUP_PATH, READING_MENU, RECENT_KEY,
-  SERVER_KEY, SESSION_KEY, captureKey, sendToReadingTabs,
-  type Access, type BackgroundRequest, type Capture, type Connection, type ReadingCardAction,
+  SERVER_KEY, captureKey, sendToReadingTabs,
+  type Access, type BackgroundRequest, type CacheNotification, type Capture, type Connection, type ReadingCardAction,
   type Reply, type SelectionCapture, type SessionView,
 } from "./shared/messages";
 import { LEVEL_LABELS, MAX_MEANING_LENGTH, MAX_TERM_LENGTH, tidyTerm, toReadingCard, type Card, type RecentCard } from "./shared/model";
 import { ApiError, authenticatedRequest, cardUrl, DEFAULT_ORIGIN, friendlyError, serverRequest } from "./shared/server";
 import { normalizeServerOrigin, serverPermission } from "./shared/server-origin";
 import { applyReading, connectReading, sendReading } from "./shared/reading-tab";
+import { createSessions, sessionExpired, type Session } from "./sessions";
+import { cacheKey, readingCache } from "./reading-cache";
 
-interface AuthResult {
-  accessToken: string;
-  refreshToken: string;
-  user: SessionView["user"];
-}
-
-type Session = AuthResult & { id: string; origin: string };
 type StoredRecent = { sessionId: string; cards: RecentCard[] };
 
 const webPages = ["http://*/*", "https://*/*"];
 const sessionStorage = chrome.storage.session;
 let authQueue = Promise.resolve();
+let connecting: Promise<Connection> | undefined;
 let windowQueue = Promise.resolve();
 
 async function read<T>(key: string): Promise<T | undefined> {
   return (await sessionStorage.get(key))[key] as T | undefined;
 }
 
-async function readSession(): Promise<Session | undefined> {
-  const session = await read<Session>(SESSION_KEY);
-  return session && { ...session, origin: session.origin ?? DEFAULT_ORIGIN };
-}
+const sessions = createSessions(chrome.storage, (origin, action, body) =>
+  serverRequest(origin, "/api/auth/" + action, {
+    method: "POST", body: JSON.stringify(body),
+    signal: AbortSignal.timeout(action === "logout" ? 4_000 : 12_000),
+  }), async () => {
+    stopAllAnalyses();
+    await sendToReadingTabs({ kind: "reading:disable" });
+  });
 
 async function currentOrigin(): Promise<string> {
   const value: unknown = (await chrome.storage.local.get(SERVER_KEY))[SERVER_KEY];
@@ -45,6 +45,8 @@ async function currentOrigin(): Promise<string> {
 }
 
 function authTask<T>(task: () => Promise<T>): Promise<T> {
+  // A login, logout or server change must separate requests for the current session.
+  connecting = undefined;
   const result = authQueue.then(task);
   authQueue = result.then(() => {}, () => {});
   return result;
@@ -56,22 +58,21 @@ function windowTask<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-function sessionExpired(): ApiError {
-  return new ApiError(401, "SESSION_EXPIRED", "Phiên đã hết hạn. Hãy đăng nhập lại.");
-}
-
-async function clearSession(): Promise<void> {
-  stopAllAnalyses();
-  await sessionStorage.remove([SESSION_KEY, RECENT_KEY]);
-  await sendToReadingTabs({ kind: "reading:disable" });
-}
-
-async function revoke(session: Session): Promise<void> {
-  await serverRequest(session.origin, "/api/auth/logout", {
-    method: "POST",
-    body: JSON.stringify({ refreshToken: session.refreshToken }),
-    signal: AbortSignal.timeout(4_000),
-  }).catch(() => {});
+function connection(): Promise<Connection> {
+  if (connecting) return connecting;
+  const pending: Promise<Connection> = authTask(async () => {
+    const origin = await currentOrigin();
+    try {
+      const session = await sessions.restore(origin);
+      return { origin, session: session ? { id: session.id, user: session.user } : null };
+    } catch (error) {
+      return { origin, session: null, restoreError: friendlyError(error) };
+    }
+  }).finally(() => {
+    if (connecting === pending) connecting = undefined;
+  });
+  connecting = pending;
+  return pending;
 }
 
 async function setServer(input: string, previous: string, session: Session | undefined): Promise<void> {
@@ -96,16 +97,27 @@ async function setServer(input: string, previous: string, session: Session | und
   }
 
   if (origin === previous) return;
+  await sessions.logout(previous, session);
   await chrome.storage.local.set({ [SERVER_KEY]: origin });
-  await clearSession();
-  if (session) await revoke(session);
   if (previous !== DEFAULT_ORIGIN) await chrome.permissions.remove(serverPermission(previous)).catch(() => {});
 }
 
 async function handleRequest(message: BackgroundRequest): Promise<unknown> {
+  if (message.kind === "reading:cache") {
+    const { sessionId, tabId, pageUrl, action } = message;
+    await ensureSession(sessionId);
+    return cachedTab(tabId, pageUrl, action, sessionId);
+  }
   if (message.kind === "reading:analyze") {
     const { sessionId, tabId, pageUrl } = message;
-    return startAnalysis(tabId, pageUrl, { sessionId, access: accessFor(sessionId), ensureSession });
+    const session = await sessions.active();
+    if (session?.id !== sessionId) throw sessionExpired();
+    const tab = await chrome.tabs.get(tabId);
+    const cache = readingCache(session, tab.incognito);
+    return startAnalysis(tabId, pageUrl, {
+      sessionId, access: accessFor(sessionId), ensureSession,
+      save: (analysis, cards) => cache.save(pageUrl, analysis, cards),
+    });
   }
   if (message.kind === "reading:stop") return stopAnalysis(message.tabId, message.job);
   if (message.kind === "panel:open") {
@@ -132,13 +144,7 @@ async function handleRequest(message: BackgroundRequest): Promise<unknown> {
   if (message.kind === "card:save" || message.kind === "card:save-mastered" || message.kind === "card:create-ai") {
     return readingCardAction(message);
   }
-  if (message.kind === "connection") {
-    const [origin, session] = await Promise.all([currentOrigin(), readSession()]);
-    return {
-      origin,
-      session: session?.origin === origin ? { id: session.id, user: session.user } : null,
-    } satisfies Connection;
-  }
+  if (message.kind === "connection") return connection();
   if (message.kind === "capture:clear") {
     const key = captureKey(message.windowId);
     return windowTask(async () => {
@@ -147,56 +153,30 @@ async function handleRequest(message: BackgroundRequest): Promise<unknown> {
   }
 
   return authTask(async () => {
-    const session = await readSession();
     switch (message.kind) {
       case "server:set":
-        return setServer(message.origin, await currentOrigin(), session);
+        return setServer(message.origin, await currentOrigin(), await sessions.active());
       case "login": {
         const origin = await currentOrigin();
         if (message.origin !== origin) {
           throw new ApiError(409, "SERVER_CHANGED", "Máy chủ đã thay đổi. Hãy kiểm tra địa chỉ và đăng nhập lại.");
         }
-        const result = await serverRequest<AuthResult>(origin, "/api/auth/login", {
-          method: "POST",
-          body: JSON.stringify({ email: message.email, password: message.password }),
-          signal: AbortSignal.timeout(12_000),
-        });
-        if (session) {
-          await clearSession();
-          await revoke(session);
-        }
-        const next = { ...result, id: crypto.randomUUID(), origin };
-        await sessionStorage.set({ [SESSION_KEY]: next });
+        const next = await sessions.login(origin, message.email, message.password, message.remember === true);
         return { id: next.id, user: next.user } satisfies SessionView;
       }
       case "logout": {
+        const session = await sessions.active();
         if (session?.id !== message.sessionId) return;
-        await clearSession();
-        await revoke(session);
-        return;
+        return sessions.logout(await currentOrigin(), session);
       }
-      case "token": {
-        if (!session || session.id !== message.sessionId || session.origin !== await currentOrigin()) throw sessionExpired();
-        if (session.accessToken !== message.rejectedToken) {
-          return { origin: session.origin, token: session.accessToken } satisfies Access;
-        }
-        try {
-          const result = await serverRequest<AuthResult>(session.origin, "/api/auth/refresh", {
-            method: "POST",
-            body: JSON.stringify({ refreshToken: session.refreshToken }),
-            signal: AbortSignal.timeout(12_000),
-          });
-          await sessionStorage.set({ [SESSION_KEY]: { ...result, id: session.id, origin: session.origin } });
-          return { origin: session.origin, token: result.accessToken } satisfies Access;
-        } catch (error) {
-          if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-            await clearSession();
-            throw sessionExpired();
-          }
-          throw error;
-        }
+      case "forget": {
+        if (message.origin !== await currentOrigin() || await sessions.active()) return;
+        return sessions.logout(message.origin);
       }
+      case "token":
+        return sessions.access(await currentOrigin(), message.sessionId, message.rejectedToken);
       case "recent": {
+        const session = await sessions.active();
         if (!session || session.id !== message.sessionId) throw sessionExpired();
         const stored = await read<StoredRecent>(RECENT_KEY);
         const cards = stored?.sessionId === session.id ? stored.cards : [];
@@ -212,8 +192,62 @@ function accessFor(sessionId: string) {
 }
 
 async function ensureSession(sessionId: string): Promise<void> {
-  const current = await readSession();
+  const current = await sessions.active();
   if (current?.id !== sessionId || current.origin !== await currentOrigin()) throw sessionExpired();
+}
+
+const pendingCache = new Map<number, Promise<boolean>>();
+const reloadKey = (tabId: number) => "voca.reload." + tabId;
+type ReloadIntent = { key: string; documentId?: string; time: number };
+
+// Serialize a popup opening concurrently with the tab's load event. Only a
+// user-requested analysis can send a snapshot or start a new AI request.
+function cachedTab(tabId: number, url: string, action: "auto" | "restore" | "reset", sessionId?: string) {
+  const previous = pendingCache.get(tabId);
+  const task = Promise.resolve(previous).catch(() => {}).then(async () => {
+    const [tab, session] = await Promise.all([chrome.tabs.get(tabId), sessions.active()]);
+    if (!session || (sessionId && sessionId !== session.id) || tab.url !== url || !/^https?:\/\//u.test(url)) return false;
+    const cache = readingCache(session, tab.incognito);
+    if (action === "reset") {
+      stopAnalysis(tabId);
+      await cache.remove(url);
+      if ((await chrome.tabs.get(tabId)).url === url) await chrome.tabs.reload(tabId, { bypassCache: true });
+      return false;
+    }
+    if (tab.status !== "complete") return false;
+    const intent = await read<ReloadIntent>(reloadKey(tabId));
+    if (intent) {
+      await sessionStorage.remove(reloadKey(tabId));
+      if (intent.key === await cacheKey(session, url) && Date.now() - intent.time < 60_000) {
+        const [page] = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming)?.type,
+        });
+        if (page?.result === "reload" && page.documentId !== intent.documentId) {
+          await cache.remove(url);
+          return false;
+        }
+      }
+    }
+    const current = await sendReading(tabId, { kind: "reading:status" }).catch(() => null);
+    const moved = current?.pageUrl && current.pageUrl !== url && !current.analysisId;
+    // A single-page app can switch articles without creating a new document.
+    if (moved) await sendReading(tabId, { kind: "reading:disable" });
+    const analysis = await cache.read(url);
+    if (!analysis) return false;
+    // Respect "Tắt trên tab" and a local scan in this document.
+    if (action === "auto" && current && !moved) return true;
+    await connectReading(tabId, "ai");
+    await applyReading(tabId, session.id, {
+      kind: "reading:restore", sessionId: session.id, url, analysis,
+      cards: await cache.cards(), manual: action === "restore",
+    }, ensureSession);
+    return true;
+  }).finally(() => {
+    if (pendingCache.get(tabId) === task) pendingCache.delete(tabId);
+  });
+  pendingCache.set(tabId, task);
+  return task;
 }
 
 async function readingCardAction(message: ReadingCardAction): Promise<RecentCard | undefined> {
@@ -263,14 +297,32 @@ async function readingCardAction(message: ReadingCardAction): Promise<RecentCard
     });
   }
   await ensureSession(sessionId);
-  await sendToReadingTabs({ kind: "reading:upsert", sessionId, card: toReadingCard(card) });
+  const updated = toReadingCard(card);
+  const session = await sessions.active();
+  if (session?.id !== sessionId) throw sessionExpired();
+  await readingCache(session, false).updateCard(updated).catch(() => {});
+  await sendToReadingTabs({ kind: "reading:upsert", sessionId, card: updated });
   const { id, slug, language, level, word } = card;
   return { id, slug, language, level, word };
 }
 
-chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapture | ReadingCardAction | { kind: "reading:cancel"; job: string }, sender, respond: (reply: Reply<unknown>) => void) => {
+chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapture | ReadingCardAction | CacheNotification | { kind: "reading:cancel"; job: string }, sender, respond: (reply: Reply<unknown>) => void) => {
   if (sender.id !== chrome.runtime.id) return;
   const fromReading = sender.tab && sender.frameId === 0 && /^https?:\/\//u.test(sender.url ?? "");
+  if (message.kind === "reading:hard-reload" || message.kind === "reading:preferences") {
+    const tabId = sender.tab?.id;
+    if (!fromReading || tabId === undefined || sender.url !== message.url) return;
+    void sessions.active().then(async session => {
+      if (!session || session.id !== message.sessionId) return;
+      if (message.kind === "reading:hard-reload") {
+        const intent: ReloadIntent = { key: await cacheKey(session, message.url), documentId: sender.documentId, time: Date.now() };
+        await sessionStorage.set({ [reloadKey(tabId)]: intent });
+      } else {
+        await readingCache(session, !!sender.tab?.incognito).preferences(message.url, message.preferences);
+      }
+    }).then(() => respond({ ok: true, data: undefined }), () => respond({ ok: false, status: 500, code: "CACHE_WRITE", message: "Không lưu được cài đặt đọc." }));
+    return true;
+  }
   if (message.kind === "reading:cancel") {
     if (fromReading && sender.tab?.id !== undefined) stopAnalysis(sender.tab.id, message.job);
     respond({ ok: true, data: undefined });
@@ -283,7 +335,7 @@ chrome.runtime.onMessage.addListener((message: BackgroundRequest | SelectionCapt
     const windowId = sender.tab.windowId;
     // Opening must begin in the content script's click gesture.
     const opened = chrome.sidePanel.open({ windowId }).then(() => true, () => false);
-    void readSession().then(async (session) => {
+    void sessions.active().then(async (session) => {
       if (!session || session.id !== message.sessionId) throw sessionExpired();
       const meaningVi = typeof message.meaningVi === "string" ? message.meaningVi.slice(0, MAX_MEANING_LENGTH).trim() : undefined;
       await captureSelection(windowId, text, meaningVi);
@@ -318,6 +370,18 @@ function captureSelection(windowId: number, text: string, meaningVi?: string): P
   const capture: Capture = { id: crypto.randomUUID(), createdAt: Date.now(), text, meaningVi };
   return windowTask(() => sessionStorage.set({ [captureKey(windowId)]: capture }));
 }
+
+// onStartup wakes the worker on profile startup. An unpacked extension can
+// also start without that event. Reuse any session already in memory.
+let started = false;
+function restoreOnStart() {
+  if (started) return;
+  started = true;
+  void connection().catch(() => {});
+}
+
+chrome.runtime.onStartup.addListener(restoreOnStart);
+restoreOnStart();
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
@@ -356,7 +420,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   const pageUrl = info.pageUrl ?? tab.url;
   if (!pageUrl) return;
   const ai = info.menuItemId === AI_READING_MENU;
-  void readSession().then(async session => {
+  void connection().then(async ({ session, restoreError }) => {
+    if (restoreError) throw new ApiError(0, "RESTORE_FAILED", restoreError);
     if (!session) throw sessionExpired();
     if (ai) await handleRequest({ kind: "reading:analyze", tabId, sessionId: session.id, pageUrl });
     else await handleRequest({ kind: "reading:scan", tabId, sessionId: session.id });
@@ -370,9 +435,15 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }).catch(() => {});
 });
 
-chrome.tabs.onRemoved.addListener(tabId => stopAnalysis(tabId));
-chrome.tabs.onUpdated.addListener((tabId, change) => {
+chrome.tabs.onRemoved.addListener(tabId => {
+  stopAnalysis(tabId);
+  void sessionStorage.remove(reloadKey(tabId));
+});
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status === "loading" || change.url) stopAnalysis(tabId);
+  if ((change.status === "complete" || (change.url && tab.status === "complete")) && tab.url && /^https?:\/\//u.test(tab.url)) {
+    void cachedTab(tabId, tab.url, "auto").catch(() => {});
+  }
 });
 chrome.windows.onRemoved.addListener(windowId => {
   void windowTask(() => sessionStorage.remove(captureKey(windowId)));

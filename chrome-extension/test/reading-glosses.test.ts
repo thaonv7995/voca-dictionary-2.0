@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { highlightInsets } from "../src/content/reading-glosses";
+import { zoomScale } from "../src/content/reading-zoom";
 
 const box = (left: number, right: number, top = 0, height = 20) =>
   ({ left, right, top, bottom: top + height });
+
+test("hover enlarges short words gently and limits the width added to long phrases", () => {
+  assert.deepEqual(zoomScale(40), { x: 1.05, y: 1.05 });
+  assert.deepEqual(zoomScale(200), { x: 1.02, y: 1.05 });
+  assert.equal(zoomScale(600).x * 600, 604);
+});
 
 test("adds gentle padding scaled to the font and capped on large headlines", () => {
   const word = box(8, 62);

@@ -1,5 +1,6 @@
 import { HIGHLIGHT_COLORS } from "../shared/highlight-colors";
 import type { Level } from "../shared/model";
+import { zoomText, type TextBox } from "./reading-zoom";
 
 interface Mark {
   range: Range;
@@ -10,8 +11,8 @@ interface Mark {
 
 const paragraph = "p,li,dd,figcaption,blockquote";
 const font = "11px system-ui, sans-serif";
-
-type TextBox = { left: number; right: number; top: number; bottom: number };
+type Box = TextBox & { block: Element; dark: boolean; mark: Mark };
+type VisibleGroup = { boxes: Box[]; ranges: Set<Range>; label?: HTMLElement };
 
 // Expand only the painted background. Share narrow spaces between neighbouring
 // phrases, leaving a small gap even when the user hovers over one of them.
@@ -42,22 +43,27 @@ export function highlightInsets<T extends TextBox>(boxes: T[]) {
   return insets;
 }
 
-function createLayer(kind: "light" | "dark" | "labels") {
+function createLayer(kind: "light" | "dark" | "labels" | "zoom") {
   const host = document.createElement("div");
   host.dataset.vocaGlosses = kind;
   host.setAttribute("aria-hidden", "true");
   const root = host.attachShadow({ mode: "closed" });
   const style = new CSSStyleSheet();
   style.replaceSync(`
-    i, span { position: absolute; display: block; box-sizing: border-box; pointer-events: none; }
+    i, span, em { position: absolute; display: block; box-sizing: border-box; pointer-events: none; user-select: none; }
     i { background: var(--fill); }
-    i.active { filter: saturate(1.35); box-shadow: 0 0 0 1px var(--fill); }
-    @media (forced-colors: active) { i { display: none; } }
+    em { white-space: pre; text-align: start; }
+    @media (prefers-reduced-motion: no-preference) {
+      em { animation: zoom-in 100ms ease-out; }
+      @keyframes zoom-in { from { transform: scale(1); } }
+    }
+    @media (forced-colors: active), print { i, em { display: none; } }
     span {
       text-align: center; white-space: nowrap; font: ${font}; line-height: 14px;
       color: #536378; overflow: hidden; text-overflow: ellipsis;
     }
     span.dark { color: #bed0dd; }
+    span.active { font-weight: 600; }
   `);
   root.adoptedStyleSheets = [style];
   return {
@@ -76,16 +82,36 @@ export function createReadingGlosses(candidates: () => Iterable<Mark>) {
   const light = createLayer("light");
   const dark = createLayer("dark");
   const labels = createLayer("labels");
+  const zoom = createLayer("zoom");
+  const groups = new Map<object, VisibleGroup>();
   let hovered: object | undefined;
-  const tiles = new Map<object, HTMLElement[]>();
+  let mask: Highlight | undefined;
+
+  function paintHover() {
+    const item = hovered && groups.get(hovered);
+    if (mask && CSS.highlights.get("voca-zoom") === mask) CSS.highlights.delete("voca-zoom");
+    mask = undefined;
+    if (!item) {
+      zoom.render(document.createDocumentFragment());
+      return;
+    }
+    item.label?.classList.add("active");
+    const { fragment, masked } = zoomText(item.ranges, item.boxes);
+    zoom.render(fragment);
+    if (masked.size) {
+      mask = masked;
+      CSS.highlights.set("voca-zoom", mask);
+    }
+  }
+
   function hover(group?: object) {
     if (group === hovered) return;
-    if (hovered) tiles.get(hovered)?.forEach(tile => tile.classList.remove("active"));
+    if (hovered) groups.get(hovered)?.label?.classList.remove("active");
     hovered = group;
-    if (group) tiles.get(group)?.forEach(tile => tile.classList.add("active"));
+    paintHover();
   }
   const measure = document.createElement("canvas").getContext("2d");
-  if (measure) measure.font = font;
+  if (measure) measure.font = "600 " + font;
   const spaced = new Set<HTMLElement>();
   let frame: number | undefined;
   let active = false;
@@ -125,9 +151,8 @@ export function createReadingGlosses(candidates: () => Iterable<Mark>) {
       layoutChanged = false;
       updateSpacing();
     }
-    type Box = TextBox & { block: Element; dark: boolean; mark: Mark };
     const blocks = new Map<Element, { box: DOMRect; dark: boolean; lineHeight: number; lines?: DOMRect[] }>();
-    const groups = new Map<object, Box[]>();
+    groups.clear();
     const fragment = document.createDocumentFragment();
     for (const mark of candidates()) {
       const element = mark.range.startContainer.parentElement;
@@ -147,7 +172,9 @@ export function createReadingGlosses(candidates: () => Iterable<Mark>) {
         if (rect.width < 1 || rect.bottom < 0 || rect.top > innerHeight || rect.right <= 0 || rect.left >= innerWidth) continue;
         const front = document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
         if (!front || !block.contains(front)) continue;
-        const parts = groups.get(mark.group) ?? [];
+        const group = groups.get(mark.group) ?? { boxes: [], ranges: new Set<Range>() };
+        group.ranges.add(mark.range);
+        const parts = group.boxes;
         const adjacent = parts.find(b => b.block === block && Math.abs(rect.top - b.top) < 3
           && rect.left <= b.right + 3 && rect.right >= b.left - 3);
         if (adjacent) {
@@ -156,17 +183,15 @@ export function createReadingGlosses(candidates: () => Iterable<Mark>) {
         } else {
           parts.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, block, dark: geometry.dark, mark });
         }
-        groups.set(mark.group, parts);
+        groups.set(mark.group, group);
       }
     }
 
     const onLight = document.createDocumentFragment();
     const onDark = document.createDocumentFragment();
     const captions: Box[] = [];
-    const insets = highlightInsets([...groups.values()].flat());
-    tiles.clear();
-    for (const [group, parts] of groups) {
-      const markers: HTMLElement[] = [];
+    const insets = highlightInsets([...groups.values()].flatMap(group => group.boxes));
+    for (const { boxes: parts } of groups.values()) {
       for (const box of parts) {
         const tile = document.createElement("i");
         // Leave a sliver of paper between rows, even in tightly set headlines.
@@ -179,11 +204,8 @@ export function createReadingGlosses(candidates: () => Iterable<Mark>) {
         tile.style.width = box.right - box.left + pad.left + pad.right + "px";
         tile.style.height = height + "px";
         tile.style.borderRadius = Math.min(10, height * .32) + "px";
-        if (hovered === group) tile.className = "active";
         (box.dark ? onDark : onLight).append(tile);
-        markers.push(tile);
       }
-      tiles.set(group, markers);
       if (meanings) captions.push(parts.reduce((a, b) => a.right - a.left >= b.right - b.left ? a : b));
     }
 
@@ -221,11 +243,13 @@ export function createReadingGlosses(candidates: () => Iterable<Mark>) {
       label.style.top = top + "px";
       label.style.width = width + "px";
       label.textContent = text;
+      groups.get(box.mark.group)!.label = label;
       fragment.append(label);
     }
     light.render(onLight);
     dark.render(onDark);
     labels.render(fragment);
+    if (hovered) paintHover();
   }
 
   function schedule() {
@@ -235,8 +259,8 @@ export function createReadingGlosses(candidates: () => Iterable<Mark>) {
     layoutChanged = true;
     schedule();
   }
-  window.addEventListener("scroll", schedule, { capture: true, passive: true });
-  window.addEventListener("resize", refresh, { passive: true });
+  window.addEventListener("scroll", () => { hover(); schedule(); }, { capture: true, passive: true });
+  window.addEventListener("resize", () => { hover(); refresh(); }, { passive: true });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", refresh);
   document.fonts.addEventListener("loadingdone", refresh);
 
@@ -252,8 +276,9 @@ export function createReadingGlosses(candidates: () => Iterable<Mark>) {
         light.clear();
         dark.clear();
         labels.clear();
-        tiles.clear();
-        hovered = undefined;
+        hover();
+        zoom.clear();
+        groups.clear();
         updateSpacing();
       }
     },

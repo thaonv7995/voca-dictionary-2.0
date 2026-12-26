@@ -1,6 +1,6 @@
 import type { Access, ReadingStatus } from "./shared/messages";
-import { toReadingCard, type Card } from "./shared/model";
-import type { PageSnapshot } from "./shared/page-analysis";
+import { toReadingCard, type Card, type ReadingCard } from "./shared/model";
+import type { CachedAnalysis, PageSnapshot } from "./shared/page-analysis";
 import { ApiError, authenticatedRequest, friendlyError, serverResponse, withAccess } from "./shared/server";
 import { applyReading, connectReading, sendReading } from "./shared/reading-tab";
 import { readPageResults, type PageProgress } from "./shared/page-stream";
@@ -9,6 +9,7 @@ type Session = {
   sessionId: string;
   access: (rejected?: string) => Promise<Access>;
   ensureSession: (id: string) => Promise<void>;
+  save: (analysis: CachedAnalysis, cards: ReadingCard[]) => Promise<void>;
 };
 const jobs = new Map<number, { id: string; controller: AbortController }>();
 
@@ -58,7 +59,7 @@ export async function startAnalysis(tabId: number, url: string, session: Session
 }
 
 async function analyzeReading(
-  tabId: number, { sessionId, access, ensureSession }: Session, signal: AbortSignal, progress: (state: PageProgress) => void,
+  tabId: number, { sessionId, access, ensureSession, save }: Session, signal: AbortSignal, progress: (state: PageProgress) => void,
   job: string, expectedUrl: string,
 ): Promise<ReadingStatus> {
   signal.throwIfAborted();
@@ -77,6 +78,7 @@ async function analyzeReading(
   const request = new AbortController();
   const deadline = AbortSignal.timeout(15 * 60_000 + 10_000);
   const active = AbortSignal.any([signal, request.signal, deadline]);
+  let complete = false;
   try {
     active.throwIfAborted();
     const options: RequestInit = {
@@ -102,6 +104,8 @@ async function analyzeReading(
       }, ensureSession);
     }, progress);
     if (!status) throw new ApiError(502, "READING_INTERRUPTED", "Không nhận được kết quả phân tích.");
+    active.throwIfAborted();
+    complete = true;
     return status;
   } catch (error) {
     if (deadline.aborted) {
@@ -120,6 +124,16 @@ async function analyzeReading(
     throw error;
   } finally {
     request.abort();
-    await sendReading(tabId, { kind: "reading:ai-end", snapshotId: snapshot.id }).catch(() => {});
+    const result = await sendReading<(CachedAnalysis & { cards: ReadingCard[] }) | null>(tabId, {
+      kind: "reading:ai-end", snapshotId: snapshot.id, complete,
+    }).catch(() => null);
+    if (complete && result && !signal.aborted) {
+      const { cards, ...analysis } = result;
+      await ensureSession(sessionId);
+      signal.throwIfAborted();
+      await save(analysis, cards).catch(() => {
+        throw new ApiError(500, "CACHE_WRITE", "Đã phân tích xong nhưng không lưu được kết quả trên máy.");
+      });
+    }
   }
 }

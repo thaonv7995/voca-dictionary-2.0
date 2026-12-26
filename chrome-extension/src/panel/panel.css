@@ -69,7 +69,7 @@ svg { flex-shrink: 0; stroke-width: 1.8; }
 .surface, form { display: grid; gap: 10px; min-width: 0; }
 .surface { padding: 4px 2px 8px; }
 form label { font-weight: 550; font-size: 12px; }
-.surface input, textarea, .term, select {
+.surface input:not([type=checkbox]), textarea, .term, select {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -78,7 +78,11 @@ form label { font-weight: 550; font-size: 12px; }
   font-weight: 400;
   background: var(--field);
 }
-.surface input { margin-top: 4px; }
+.surface input:not([type=checkbox]) { margin-top: 4px; }
+.remember { display: flex; align-items: center; gap: 7px; cursor: pointer; min-height: 24px; font-weight: 450; }
+.remember input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+.restore-notice { background: var(--field); border-radius: 8px; padding: 8px 10px 4px; font-size: 12px; }
+.restore-notice .server-actions { margin-top: 4px; }
 textarea { resize: vertical; max-height: 110px; }
 .server-actions, .account { flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
 .server-origin { overflow-wrap: anywhere; }
@@ -171,3 +175,5 @@ details[open] summary svg:last-child { transform: rotate(180deg); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 @media (forced-colors: active) { .setting input { appearance: auto; } }
+.cache-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 3px 5px; }
+.cache-actions .text-button:last-child { color: var(--subtle); }

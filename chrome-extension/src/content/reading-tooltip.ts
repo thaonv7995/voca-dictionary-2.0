@@ -97,33 +97,20 @@ export function createReadingTooltip() {
 
   let target: TooltipTarget | undefined;
   let previousFocus: HTMLElement | undefined;
-  let pinned = false;
   let busy = false;
-  let timer: number | undefined;
-
-  function cancelHide() {
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
-  }
 
   function hide(restoreFocus = false) {
-    cancelHide();
-    if (restoreFocus && pinned) previousFocus?.focus({ preventScroll: true });
+    if (restoreFocus) previousFocus?.focus({ preventScroll: true });
     previousFocus = undefined;
     host.remove();
     target = undefined;
-    pinned = false;
     busy = false;
     for (const control of container.querySelectorAll("[aria-busy]")) control.removeAttribute("aria-busy");
   }
 
-  function deferHide() {
-    if (busy || pinned || timer !== undefined || !target) return;
-    timer = window.setTimeout(hide, 220);
-  }
-
   function position() {
-    const rect = target?.bounds();
+    if (!target) return;
+    const rect = target.bounds();
     if (!rect || rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) {
       hide();
       return;
@@ -153,16 +140,15 @@ export function createReadingTooltip() {
     alphabet.textContent = entry.language === "en" ? "IPA" : "Pinyin";
     transcription.lang = entry.language === "en" ? "en-fonipa" : "zh-Latn";
     transcription.textContent = (entry.pronunciationWord ? entry.pronunciationWord + "  " : "") + (entry.pronunciation ?? "");
-    const example = pinned ? entry.context || entry.example : undefined;
+    const example = entry.context || entry.example;
     context.lang = entry.language;
     context.hidden = !example;
     context.textContent = example ?? "";
-    close.hidden = !pinned;
     speak.hidden = typeof speechSynthesis === "undefined";
-    levels.hidden = openCard.hidden = !pinned || !entry.slug || !entry.level;
+    levels.hidden = openCard.hidden = !entry.slug || !entry.level;
     actions.hidden = entry.level !== null;
     const hasMeaning = !!entry.meaningVi && entry.meaningVi.length <= MAX_MEANING_LENGTH;
-    saveMastered.hidden = !pinned || !hasMeaning;
+    saveMastered.hidden = !hasMeaning;
     edit.hidden = !hasMeaning;
     const label = hasMeaning ? "Lưu từ" : "Chỉnh sửa";
     if (save.textContent !== label) save.replaceChildren(icon(hasMeaning ? "plus" : "edit"), label);
@@ -175,16 +161,13 @@ export function createReadingTooltip() {
     position();
   }
 
-  function show(next: TooltipTarget, pin: boolean, focus = false) {
-    if ((!pin && pinned) || busy || !next.read()) return;
-    cancelHide();
-    if (target === next && pinned === pin && host.isConnected) return;
-    if (pin && !pinned && document.activeElement instanceof HTMLElement) previousFocus = document.activeElement;
+  function show(next: TooltipTarget, focus = false) {
+    if (busy || !next.read()) return;
+    if (!target && document.activeElement instanceof HTMLElement) previousFocus = document.activeElement;
     target = next;
-    pinned = pin;
     feedback.textContent = "";
     refresh();
-    if (focus && pinned && target === next) close.focus({ preventScroll: true });
+    if (focus && target === next) close.focus({ preventScroll: true });
   }
 
   async function perform(
@@ -194,7 +177,6 @@ export function createReadingTooltip() {
     const active = target;
     const entry = active?.read();
     if (!active || !entry || busy) return;
-    cancelHide();
     busy = true;
     trigger?.setAttribute("aria-busy", "true");
     feedback.textContent = "";
@@ -213,10 +195,6 @@ export function createReadingTooltip() {
     }
   }
 
-  host.addEventListener("pointerenter", cancelHide);
-  host.addEventListener("pointerleave", deferHide);
-  host.addEventListener("focusin", cancelHide);
-  host.addEventListener("focusout", deferHide);
   close.addEventListener("click", () => hide(true));
   function saveEntry(event: MouseEvent, action: "edit" | "new" | "mastered") {
     if (!event.isTrusted) return;
@@ -261,24 +239,22 @@ export function createReadingTooltip() {
   }
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !target) return;
-    if (pinned) event.stopPropagation();
+    event.stopPropagation();
     hide(true);
   }, true);
   document.addEventListener("pointerdown", (event) => {
     const source = event.target;
-    if (pinned && source instanceof Node && !host.contains(source)) hide();
+    if (target && source instanceof Node && !host.contains(source)) hide();
   }, true);
-  window.addEventListener("resize", () => { if (pinned) position(); else hide(); }, { passive: true });
+  window.addEventListener("resize", position, { passive: true });
   window.addEventListener("scroll", (event) => {
     if (event.target === host) return;
-    if (pinned) position();
-    else hide();
+    position();
   }, { passive: true, capture: true });
 
   return {
     hide,
     refresh,
-    deferHide,
     show,
   };
 }

@@ -11,12 +11,13 @@ export interface BlockPosition {
   pieces: TextPiece[];
 }
 
-export interface CapturedPage {
-  response: PageSnapshot;
+export interface PagePositions {
   url: string;
   root?: HTMLElement;
   positions: Map<number, BlockPosition>;
 }
+
+export type CapturedPage = PagePositions & { response: PageSnapshot };
 
 const paragraphs = "p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption,div,section,article,main";
 const overlays = "[data-voca-tooltip], [data-voca-quick-add], [data-voca-glosses], [data-voca-progress]";
@@ -33,10 +34,10 @@ export function serializePage(id: string, positions: Map<number, BlockPosition>)
   return "<body>" + parts.join("") + "</body>";
 }
 
-export function capturePage(root: HTMLElement | undefined, excluded: string): CapturedPage {
+export function collectPositions(root: HTMLElement | undefined, excluded: string): PagePositions & { error?: "empty" | "too-large" } {
   const positions = new Map<number, BlockPosition>();
   const url = location.href;
-  if (!root) return { response: { error: "empty" }, positions, url };
+  if (!root) return { error: "empty", positions, url };
 
   let paragraph: Element | null = null;
   let group: BlockPosition | undefined;
@@ -60,14 +61,19 @@ export function capturePage(root: HTMLElement | undefined, excluded: string): Ca
       positions.set(positions.size, group);
     }
     total += text.length;
-    if (total > MAX_PAGE_LENGTH) return { response: { error: "too-large" }, positions: new Map(), url };
+    if (total > MAX_PAGE_LENGTH) return { error: "too-large", positions: new Map(), url };
     if (node instanceof Text) group.pieces.push({ node, text, start: group.text.length });
     group.text += text;
   }
   if (![...positions.values()].some(({ text }) => text.trim())) {
-    return { response: { error: "empty" }, positions: new Map(), url };
+    return { error: "empty", positions: new Map(), url };
   }
+  return { positions, url, root };
+}
 
+export function capturePage(root: HTMLElement | undefined, excluded: string): CapturedPage {
+  const { error, positions, url } = collectPositions(root, excluded);
+  if (error) return { response: { error }, positions, url };
   const id = crypto.randomUUID();
   const html = serializePage(id, positions);
   if (html.length > MAX_PAGE_HTML_BYTES || new TextEncoder().encode(html).length > MAX_PAGE_HTML_BYTES) {
